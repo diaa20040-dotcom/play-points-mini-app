@@ -158,6 +158,21 @@ button, input, textarea { font-family: inherit; }
   background: linear-gradient(180deg, #ffe7a3, #f6c453);
 }
 
+.admin-member {
+  margin-top: 12px;
+}
+
+.mini-grid {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.mini-grid .row-actions,
+.mini-grid button.ghost {
+  width: auto;
+}
+
 .tier {
   border: 1px solid rgba(246, 196, 83, 0.45);
   color: var(--gold-2);

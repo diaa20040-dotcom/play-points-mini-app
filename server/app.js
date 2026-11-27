@@ -55,13 +55,19 @@ export function createApp(options) {
 
   function present(row) {
     const next = tierOf(row.points);
+    const points = Number(row.points);
+    const loan = Number(row.loan_balance || 0);
     return {
       id: Number(row.id),
       name: row.name,
       username: row.username || '',
-      points: Number(row.points),
+      telegramId: row.telegram_id,
+      points,
+      loanBalance: loan,
+      availablePoints: Math.max(0, points - loan),
       referralCode: row.referral_code,
       isAdmin: Number(row.is_admin) === 1,
+      isBanned: Number(row.is_banned) === 1,
       tier: next,
       checkinAvailable: row.last_checkin !== todayStamp(),
     };
@@ -71,6 +77,10 @@ export function createApp(options) {
     const user = currentUser(req);
     if (!user) {
       res.status(401).json({ error: 'unauthorized', message: 'سجل دخولك من التطبيق' });
+      return null;
+    }
+    if (Number(user.is_banned) === 1) {
+      res.status(403).json({ error: 'banned', message: 'الحساب موقوف' });
       return null;
     }
     return user;
@@ -111,6 +121,10 @@ export function createApp(options) {
     }
 
     const user = upsertUser(db, profile, startParam, adminIds, adminUsernames);
+    if (Number(user.is_banned) === 1) {
+      res.status(403).json({ error: 'banned', message: 'الحساب موقوف' });
+      return;
+    }
     setSession(res, user.id);
     res.json({ user: present(user) });
   });
@@ -243,6 +257,12 @@ export function createApp(options) {
     const now = new Date().toISOString();
     if (product.currency === 'points') {
       const price = Number(product.price);
+      const row = reload(db, user.id);
+      const available = Number(row.points) - Number(row.loan_balance || 0);
+      if (available < price) {
+        res.status(400).json({ error: 'insufficient_points', message: 'نقاطك لا تكفي' });
+        return;
+      }
       const spent = db.prepare(
         'UPDATE users SET points = points - ? WHERE id = ? AND points >= ?',
       ).run(price, user.id, price);
@@ -383,6 +403,153 @@ export function createApp(options) {
     res.json({ user: present(reload(db, userId)) });
   });
 
+  app.get('/api/admin/users', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const query = String(req.query.q || '').trim();
+    if (!query) {
+      res.status(400).json({ error: 'invalid_user', message: 'اكتب رقم المستخدم أو تيليجرام' });
+      return;
+    }
+    let row = null;
+    if (/^\d+$/.test(query)) {
+      row = db.prepare('SELECT * FROM users WHERE id = ? OR telegram_id = ?').get(Number(query), query);
+    } else {
+      const username = query.replace(/^@/, '').toLowerCase();
+      row = db.prepare('SELECT * FROM users WHERE LOWER(username) = ?').get(username);
+    }
+    if (!row) {
+      res.status(404).json({ error: 'not_found', message: 'مفيش مستخدم بالبيانات دي' });
+      return;
+    }
+    const invited = db.prepare(
+      'SELECT id, name, username, created_at FROM users WHERE referred_by = ? ORDER BY id ASC',
+    ).all(row.id);
+    const referrer = row.referred_by
+      ? db.prepare('SELECT id, name, username FROM users WHERE id = ?').get(row.referred_by)
+      : null;
+    res.json({
+      user: present(row),
+      referrals: {
+        inviter: referrer,
+        invited: invited.map((item) => ({
+          id: Number(item.id),
+          name: item.name,
+          username: item.username,
+          createdAt: item.created_at,
+        })),
+      },
+    });
+  });
+
+  app.post('/api/admin/users/:id/ban', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const id = Number(req.params.id);
+    const info = db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(id);
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'المستخدم مش موجود' });
+      return;
+    }
+    res.json({ user: present(reload(db, id)) });
+  });
+
+  app.post('/api/admin/users/:id/unban', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const id = Number(req.params.id);
+    const info = db.prepare('UPDATE users SET is_banned = 0 WHERE id = ?').run(id);
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'المستخدم مش موجود' });
+      return;
+    }
+    res.json({ user: present(reload(db, id)) });
+  });
+
+  app.post('/api/admin/loan', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const userId = Number(req.body?.userId);
+    const amount = Number(req.body?.amount);
+    const mode = req.body?.mode;
+    if (!Number.isInteger(userId) || !Number.isInteger(amount) || amount <= 0 || amount > 100000) {
+      res.status(400).json({ error: 'invalid_loan', message: 'قيمة السلفة غير صالحة' });
+      return;
+    }
+    const now = new Date().toISOString();
+    if (mode === 'grant') {
+      db.prepare(
+        'UPDATE users SET points = points + ?, loan_balance = loan_balance + ? WHERE id = ?',
+      ).run(amount, amount, userId);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(userId, amount, 'loan_grant', now);
+      res.json({ user: present(reload(db, userId)) });
+      return;
+    }
+    if (mode === 'forgive') {
+      const target = reload(db, userId);
+      if (!target) {
+        res.status(404).json({ error: 'not_found', message: 'المستخدم مش موجود' });
+        return;
+      }
+      const nextLoan = Math.max(0, Number(target.loan_balance || 0) - amount);
+      if (nextLoan === Number(target.loan_balance || 0)) {
+        res.status(400).json({ error: 'invalid_loan', message: 'مفيش سلفة كافية للخصم' });
+        return;
+      }
+      db.prepare('UPDATE users SET loan_balance = ? WHERE id = ?').run(nextLoan, userId);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(userId, -amount, 'loan_forgive', now);
+      res.json({ user: present(reload(db, userId)) });
+      return;
+    }
+    if (mode === 'add_debt') {
+      db.prepare('UPDATE users SET loan_balance = loan_balance + ? WHERE id = ?').run(amount, userId);
+      res.json({ user: present(reload(db, userId)) });
+      return;
+    }
+    if (mode === 'remove_debt') {
+      const target = reload(db, userId);
+      if (!target) {
+        res.status(404).json({ error: 'not_found', message: 'المستخدم مش موجود' });
+        return;
+      }
+      const nextLoan = Math.max(0, Number(target.loan_balance || 0) - amount);
+      db.prepare('UPDATE users SET loan_balance = ? WHERE id = ?').run(nextLoan, userId);
+      res.json({ user: present(reload(db, userId)) });
+      return;
+    }
+    res.status(400).json({ error: 'invalid_loan', message: 'اختر نوع حركة السلفة' });
+  });
+
+  app.get('/api/admin/channels', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rows = db.prepare(
+      'SELECT * FROM required_channels ORDER BY id ASC',
+    ).all();
+    res.json({ channels: rows.map(presentChannel) });
+  });
+
+  app.post('/api/admin/channels', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const parsed = parseChannel(req.body || {});
+    if (!parsed) {
+      res.status(400).json({ error: 'invalid_channel', message: 'راجع بيانات القناة' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      `INSERT INTO required_channels (chat_id, title, invite_url, active, created_at)
+       VALUES (?, ?, ?, 1, ?)`,
+    ).run(parsed.chatId, parsed.title, parsed.inviteUrl, now);
+    const row = db.prepare('SELECT * FROM required_channels WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ channel: presentChannel(row) });
+  });
+
+  app.delete('/api/admin/channels/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const info = db.prepare('UPDATE required_channels SET active = 0 WHERE id = ? AND active = 1').run(Number(req.params.id));
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'القناة مش موجودة' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   app.use(express.static(path.join(__dirname, '../public'), {
     etag: false,
     maxAge: 0,
@@ -517,6 +684,26 @@ function insertOrder(db, userId, product, status, now) {
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(userId, product.id, product.name, product.price, product.currency, status, now);
   return presentOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.lastInsertRowid)));
+}
+
+function presentChannel(row) {
+  return {
+    id: Number(row.id),
+    chatId: row.chat_id,
+    title: row.title,
+    inviteUrl: row.invite_url,
+    active: Number(row.active) === 1,
+    createdAt: row.created_at,
+  };
+}
+
+function parseChannel(body) {
+  const chatId = String(body.chatId || '').trim();
+  const title = String(body.title || '').trim();
+  const inviteUrl = String(body.inviteUrl || '').trim();
+  if (!chatId || chatId.length > 64 || !title || title.length > 80) return null;
+  if (!inviteUrl.startsWith('https://t.me/') && !inviteUrl.startsWith('https://telegram.me/')) return null;
+  return { chatId, title, inviteUrl };
 }
 
 function parseProduct(body) {

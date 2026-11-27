@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listActiveChannels, openDatabase } from './db.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -11,6 +12,12 @@ function loadEnv() {
     const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
     if (match && process.env[match[1]] === undefined) process.env[match[1]] = match[2];
   }
+}
+
+function dbPath() {
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  return process.env.DB_PATH || path.join(dataDir, 'play.db');
 }
 
 function endpoint(token, method) {
@@ -30,6 +37,98 @@ async function call(token, method, body) {
   return data;
 }
 
+function welcomeHtml(name) {
+  const who = name ? `${escapeHtml(name)}` : 'صديقي';
+  return [
+    '✨ <b>Play Points</b> ✨',
+    '',
+    `👋 أهلاً <b>${who}</b>`,
+    '',
+    '💎 رصيدك ونقاطك في مكان واحد',
+    '🎁 إحالات يومية ومكافآت',
+    '🛍️ متجر جاهز للاستبدال',
+    '🏆 ترتيب حقيقي بين اللاعبين',
+    '',
+    '👇 اضغط <b>Open</b> وابدأ',
+  ].join('\n');
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[char]));
+}
+
+async function memberOk(token, chatId, userId) {
+  const data = await call(token, 'getChatMember', { chat_id: chatId, user_id: userId });
+  if (!data.ok) return false;
+  const status = data.result?.status;
+  return status === 'member' || status === 'administrator' || status === 'creator';
+}
+
+async function missingChannels(token, userId, channels) {
+  const missing = [];
+  for (const channel of channels) {
+    const ok = await memberOk(token, channel.chat_id, userId);
+    if (!ok) missing.push(channel);
+  }
+  return missing;
+}
+
+function joinKeyboard(missing, startPayload = '') {
+  const rows = missing.map((channel) => [{
+    text: `📣 ${channel.title}`,
+    url: channel.invite_url,
+  }]);
+  const suffix = startPayload ? `:${startPayload.slice(0, 40)}` : '';
+  rows.push([{ text: '✅ تحقق من الاشتراك', callback_data: `check_subs${suffix}`.slice(0, 64) }]);
+  return { inline_keyboard: rows };
+}
+
+function openKeyboard(url) {
+  return {
+    inline_keyboard: [[{
+      text: 'Open',
+      web_app: { url },
+    }]],
+  };
+}
+
+async function sendGateOrWelcome(token, chatId, userId, firstName, publicUrl, startPayload) {
+  const code = startPayload.replace(/^ref_/, '');
+  const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
+  const db = openDatabase(dbPath(), { seed: false });
+  const channels = listActiveChannels(db);
+  if (channels.length > 0) {
+    const missing = await missingChannels(token, userId, channels);
+    if (missing.length > 0) {
+      await call(token, 'sendMessage', {
+        chat_id: chatId,
+        parse_mode: 'HTML',
+        text: [
+          '🔒 <b>خطوة سريعة قبل الدخول</b>',
+          '',
+          'اشترك في القنوات التالية ثم اضغط تحقق 👇',
+        ].join('\n'),
+        reply_markup: joinKeyboard(missing, startPayload),
+        disable_web_page_preview: true,
+      });
+      return;
+    }
+  }
+  await call(token, 'sendMessage', {
+    chat_id: chatId,
+    parse_mode: 'HTML',
+    text: welcomeHtml(firstName),
+    reply_markup: openKeyboard(appUrl),
+    disable_web_page_preview: true,
+  });
+}
+
 export async function configureBot(token, publicUrl) {
   const me = await call(token, 'getMe');
   if (!me.ok) return null;
@@ -44,9 +143,9 @@ export async function configureBot(token, publicUrl) {
   await call(token, 'setMyCommands', {
     commands: [{ command: 'start', description: 'Open Play Points' }],
   });
-  const about = 'اجمع نقاط، ادعُ أصحابك، واستبدلها من المتجر.';
+  const about = '✨ نقاط · إحالات · متجر · ترتيب يومي';
   await call(token, 'setMyDescription', { description: about });
-  await call(token, 'setMyShortDescription', { short_description: 'نقاط، متجر، وإحالات' });
+  await call(token, 'setMyShortDescription', { short_description: 'Play Points mini app' });
   return me.result.username;
 }
 
@@ -62,18 +161,56 @@ export async function pollBot(token, publicUrl) {
       }
       for (const update of data.result || []) {
         offset = update.update_id + 1;
+
+        if (update.callback_query?.data?.startsWith('check_subs')) {
+          const query = update.callback_query;
+          const userId = query.from.id;
+          const chatId = query.message.chat.id;
+          const payload = query.data.includes(':') ? query.data.split(':').slice(1).join(':') : '';
+          const db = openDatabase(dbPath(), { seed: false });
+          const channels = listActiveChannels(db);
+          const missing = await missingChannels(token, userId, channels);
+          if (missing.length > 0) {
+            await call(token, 'answerCallbackQuery', {
+              callback_query_id: query.id,
+              text: 'لسه محتاج تشترك في كل القنوات',
+              show_alert: true,
+            });
+            await call(token, 'editMessageReplyMarkup', {
+              chat_id: chatId,
+              message_id: query.message.message_id,
+              reply_markup: joinKeyboard(missing, payload),
+            });
+            continue;
+          }
+          await call(token, 'answerCallbackQuery', {
+            callback_query_id: query.id,
+            text: 'تمام — افتح التطبيق',
+          });
+          const code = payload.replace(/^ref_/, '');
+          const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
+          await call(token, 'editMessageText', {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: 'HTML',
+            text: welcomeHtml(query.from.first_name),
+            reply_markup: openKeyboard(appUrl),
+            disable_web_page_preview: true,
+          });
+          continue;
+        }
+
         const message = update.message;
         if (!message?.text?.startsWith('/start')) continue;
         const payload = message.text.split(/\s+/)[1] || '';
-        const code = payload.replace(/^ref_/, '');
-        const url = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
-        await call(token, 'sendMessage', {
-          chat_id: message.chat.id,
-          text: 'Welcome to Play Points.\nCheck your balance, invite friends, and shop.',
-          reply_markup: {
-            inline_keyboard: [[{ text: 'Open', web_app: { url } }]],
-          },
-        });
+        await sendGateOrWelcome(
+          token,
+          message.chat.id,
+          message.from.id,
+          message.from.first_name,
+          publicUrl,
+          payload,
+        );
       }
     } catch {
       await delay(3000);

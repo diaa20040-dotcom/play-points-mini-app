@@ -10,6 +10,9 @@ const state = {
   tickets: [],
   adminTickets: [],
   adminOrders: [],
+  adminChannels: [],
+  adminMember: null,
+  adminReferrals: null,
   currency: 'points',
   editing: null,
 };
@@ -99,12 +102,14 @@ async function refresh() {
   state.referrals = referrals;
   state.tickets = tickets.tickets;
   if (state.user.isAdmin) {
-    const [adminTickets, adminOrders] = await Promise.all([
+    const [adminTickets, adminOrders, adminChannels] = await Promise.all([
       call('/api/admin/tickets'),
       call('/api/admin/orders'),
+      call('/api/admin/channels'),
     ]);
     state.adminTickets = adminTickets.tickets;
     state.adminOrders = adminOrders.orders;
+    state.adminChannels = (adminChannels.channels || []).filter((item) => item.active);
   }
   render();
 }
@@ -152,6 +157,9 @@ function home() {
       <p class="unit">${esc(t('home.point'))}</p>
       <div class="bar"><span style="width:${progress}%"></span></div>
       <p class="hint">${esc(t(`tier.${user.tier.key}`))} · ${esc(nextLine)}</p>
+      ${user.loanBalance > 0
+    ? `<p class="hint" style="margin-top:8px">${esc(t('home.loan', { n: user.loanBalance }))} · ${esc(t('home.available', { n: user.availablePoints ?? user.points }))}</p>`
+    : ''}
     </section>
     <div class="grid">
       <button class="tile" type="button" data-go="store"><i>🛍️</i><b>${esc(t('home.tile.store'))}</b><span>${esc(t('home.tile.storeHint'))}</span></button>
@@ -187,7 +195,8 @@ function store() {
 }
 
 function productCard(product) {
-  const afford = product.currency === 'points' && state.user.points < product.price;
+  const spendable = state.user.availablePoints ?? state.user.points;
+  const afford = product.currency === 'points' && spendable < product.price;
   return `
     <article class="product">
       <div class="face">${esc(product.emoji || '🎁')}</div>
@@ -299,7 +308,57 @@ function adminScreen() {
       </div>
       <button class="btn" type="button" data-fulfill="${order.id}">${esc(t('admin.fulfill'))}</button>
     </div>`).join('');
+  const member = state.adminMember;
+  const refs = state.adminReferrals;
+  const memberCard = member ? `
+    <div class="panel admin-member">
+      <h3 style="margin:0 0 6px">${esc(member.name)} ${member.username ? `(@${esc(member.username)})` : ''}</h3>
+      <p class="hint">#${member.id} · ${esc(member.telegramId || '')}</p>
+      <p class="hint">${esc(t('home.available', { n: member.availablePoints ?? member.points }))} / ${member.points} · ${esc(t('home.loan', { n: member.loanBalance || 0 }))}</p>
+      ${member.isBanned ? `<p class="banner">${esc(t('errors.banned'))}</p>` : ''}
+      <div class="row-actions" style="flex-wrap:wrap">
+        <button class="ghost" type="button" data-ban="${member.id}" ${member.isBanned ? 'disabled' : ''}>🚫 ${esc(t('admin.ban'))}</button>
+        <button class="ghost" type="button" data-unban="${member.id}" ${member.isBanned ? '' : 'disabled'}>✅ ${esc(t('admin.unban'))}</button>
+      </div>
+      <form class="mini-grid" id="points-quick-form">
+        <input type="hidden" name="userId" value="${member.id}">
+        <label>${esc(t('admin.amount'))}<input name="amount" type="number" min="1" required placeholder="50"></label>
+        <button class="btn" type="submit" data-points-mode="add">${esc(t('admin.addPts'))}</button>
+        <button class="ghost" type="submit" data-points-mode="remove">${esc(t('admin.removePts'))}</button>
+      </form>
+      <form class="mini-grid" id="loan-form">
+        <input type="hidden" name="userId" value="${member.id}">
+        <label>${esc(t('admin.amount'))}<input name="amount" type="number" min="1" required></label>
+        <button class="ghost" type="submit" data-loan="grant">${esc(t('admin.loanGrant'))}</button>
+        <button class="ghost" type="submit" data-loan="forgive">${esc(t('admin.loanForgive'))}</button>
+        <button class="ghost" type="submit" data-loan="add_debt">${esc(t('admin.loanAdd'))}</button>
+        <button class="ghost" type="submit" data-loan="remove_debt">${esc(t('admin.loanCut'))}</button>
+      </form>
+      ${refs ? `
+        <div class="section-title"><h2>${esc(t('admin.refTitle'))}</h2><span>${esc(t('admin.refCount', { n: refs.invited.length }))}</span></div>
+        <p class="hint">${esc(t('admin.refInviter'))}: ${refs.inviter ? esc(refs.inviter.name) : esc(t('admin.refNone'))}</p>
+        <div class="stack">${refs.invited.map((person) => `
+          <div class="person"><div class="meta"><strong>${esc(person.name)}</strong><em>#${person.id}</em></div></div>
+        `).join('') || `<p class="empty">${esc(t('empty.invited'))}</p>`}</div>
+      ` : ''}
+    </div>` : '';
+  const channelRows = state.adminChannels.map((channel) => `
+    <div class="ticket">
+      <div class="meta">
+        <strong>${esc(channel.title)}</strong>
+        <em>${esc(channel.chatId)}</em>
+      </div>
+      <button class="ghost" type="button" data-drop-channel="${channel.id}">${esc(t('admin.chRemove'))}</button>
+    </div>`).join('');
   return `
+    <form class="panel" id="user-search-form">
+      <h2 style="margin-top:0">${esc(t('admin.users'))}</h2>
+      <label>${esc(t('admin.search'))}
+        <input name="q" required placeholder="${esc(t('admin.searchPh'))}" value="">
+      </label>
+      <button class="btn" type="submit">${esc(t('admin.search'))}</button>
+    </form>
+    ${memberCard}
     <form class="panel" id="product-form">
       <h2 style="margin-top:0">${esc(editing ? t('admin.editProduct') : t('admin.newProduct'))}</h2>
       <label>${esc(t('admin.name'))}<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
@@ -325,6 +384,15 @@ function adminScreen() {
     <div class="stack">${orders || `<p class="empty">${esc(t('empty.pendingOrders'))}</p>`}</div>
     <div class="section-title"><h2>${esc(t('admin.tickets'))}</h2></div>
     <div class="stack">${tickets || `<p class="empty">${esc(t('empty.tickets'))}</p>`}</div>
+    <form class="panel" id="channel-form" style="margin-top:12px">
+      <h2 style="margin-top:0">${esc(t('admin.channels'))}</h2>
+      <p class="hint">${esc(t('admin.channelHint'))}</p>
+      <label>${esc(t('admin.chTitle'))}<input name="title" required maxlength="80"></label>
+      <label>${esc(t('admin.chChatId'))}<input name="chatId" required placeholder="@mychannel"></label>
+      <label>${esc(t('admin.chLink'))}<input name="inviteUrl" required placeholder="https://t.me/..."></label>
+      <button class="btn" type="submit">${esc(t('admin.chAdd'))}</button>
+    </form>
+    <div class="stack">${channelRows || `<p class="empty">${esc(t('admin.channels'))}</p>`}</div>
   `;
 }
 
@@ -378,6 +446,15 @@ function bind() {
   view.querySelector('#unlock-form')?.addEventListener('submit', onUnlock);
   view.querySelector('#product-form')?.addEventListener('submit', onProduct);
   view.querySelector('#points-form')?.addEventListener('submit', onPoints);
+  view.querySelector('#user-search-form')?.addEventListener('submit', onUserSearch);
+  view.querySelector('#points-quick-form')?.addEventListener('submit', onQuickPoints);
+  view.querySelector('#loan-form')?.addEventListener('submit', onLoan);
+  view.querySelector('#channel-form')?.addEventListener('submit', onChannelAdd);
+  view.querySelector('[data-ban]')?.addEventListener('click', () => modBan(state.adminMember?.id, true));
+  view.querySelector('[data-unban]')?.addEventListener('click', () => modBan(state.adminMember?.id, false));
+  view.querySelectorAll('[data-drop-channel]').forEach((button) => {
+    button.addEventListener('click', () => dropChannel(Number(button.dataset.dropChannel)));
+  });
   view.querySelectorAll('[data-currency]').forEach((button) => {
     button.addEventListener('click', () => {
       state.currency = button.dataset.currency;
@@ -488,6 +565,102 @@ async function onProduct(event) {
     }
     state.editing = null;
     note(t('toast.productSaved'));
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onUserSearch(event) {
+  event.preventDefault();
+  const q = new FormData(event.currentTarget).get('q');
+  try {
+    const data = await call(`/api/admin/users?q=${encodeURIComponent(String(q))}`);
+    state.adminMember = data.user;
+    state.adminReferrals = data.referrals;
+    note(t('toast.userFound'));
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function modBan(userId, ban) {
+  if (!userId) return;
+  try {
+    await call(`/api/admin/users/${userId}/${ban ? 'ban' : 'unban'}`, { method: 'POST', body: {} });
+    note(ban ? t('toast.banned') : t('toast.unbanned'));
+    const data = await call(`/api/admin/users?q=${userId}`);
+    state.adminMember = data.user;
+    state.adminReferrals = data.referrals;
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onQuickPoints(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submitter = event.submitter;
+  const mode = submitter?.dataset?.pointsMode;
+  const data = new FormData(form);
+  const amount = Number(data.get('amount'));
+  const userId = Number(data.get('userId'));
+  const delta = mode === 'remove' ? -Math.abs(amount) : Math.abs(amount);
+  try {
+    await call('/api/admin/points', { method: 'POST', body: { userId, delta } });
+    note(t('toast.pointsUpdated'));
+    const lookup = await call(`/api/admin/users?q=${userId}`);
+    state.adminMember = lookup.user;
+    state.adminReferrals = lookup.referrals;
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onLoan(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const mode = event.submitter?.dataset?.loan;
+  const data = new FormData(form);
+  try {
+    await call('/api/admin/loan', {
+      method: 'POST',
+      body: {
+        userId: Number(data.get('userId')),
+        amount: Number(data.get('amount')),
+        mode,
+      },
+    });
+    note(t('toast.loanDone'));
+    const lookup = await call(`/api/admin/users?q=${data.get('userId')}`);
+    state.adminMember = lookup.user;
+    state.adminReferrals = lookup.referrals;
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onChannelAdd(event) {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  try {
+    await call('/api/admin/channels', { method: 'POST', body: data });
+    note(t('toast.channelAdded'));
+    event.currentTarget.reset();
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function dropChannel(id) {
+  try {
+    await call(`/api/admin/channels/${id}`, { method: 'DELETE' });
+    note(t('toast.channelRemoved'));
     await refresh();
   } catch (error) {
     note(error.message);

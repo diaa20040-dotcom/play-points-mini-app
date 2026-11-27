@@ -469,6 +469,60 @@ test('a username listed in admin usernames starts as admin', async () => {
   }
 });
 
+test('admin can ban a user and blocked sessions stop working', async () => {
+  const ctx = await boot();
+  try {
+    const victim = await api(ctx.port, 'POST', '/api/session', {
+      body: { demo: true },
+    });
+    assert.equal(victim.status, 200);
+    const admin = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 91, first_name: 'Admin', username: 'adm1n' }) },
+    });
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: admin.cookie,
+      body: { code: 'admin-test' },
+    });
+    const banned = await api(ctx.port, 'POST', `/api/admin/users/${victim.json.user.id}/ban`, {
+      cookie: admin.cookie,
+      body: {},
+    });
+    assert.equal(banned.status, 200);
+    assert.equal(banned.json.user.isBanned, true);
+    const me = await api(ctx.port, 'GET', '/api/me', { cookie: victim.cookie });
+    assert.equal(me.status, 403);
+    assert.equal(me.json.error, 'banned');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('admin can add a required channel record', async () => {
+  const ctx = await boot();
+  try {
+    const admin = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 92, first_name: 'Admin2', username: 'adm2n' }) },
+    });
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: admin.cookie,
+      body: { code: 'admin-test' },
+    });
+    const created = await api(ctx.port, 'POST', '/api/admin/channels', {
+      cookie: admin.cookie,
+      body: {
+        title: 'قناة تجريبية',
+        chatId: '@demo_channel',
+        inviteUrl: 'https://t.me/demo_channel',
+      },
+    });
+    assert.equal(created.status, 201);
+    const list = await api(ctx.port, 'GET', '/api/admin/channels', { cookie: admin.cookie });
+    assert.equal(list.json.channels.length, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('home page is the mini app shell', async () => {
   const ctx = await boot();
   try {

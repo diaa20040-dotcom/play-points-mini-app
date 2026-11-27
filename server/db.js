@@ -49,7 +49,26 @@ CREATE TABLE IF NOT EXISTS ledger (
   reason TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS required_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  invite_url TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
 `;
+
+function migrate(db) {
+  const columns = db.prepare('PRAGMA table_info(users)').all();
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('is_banned')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!names.has('loan_balance')) {
+    db.exec('ALTER TABLE users ADD COLUMN loan_balance INTEGER NOT NULL DEFAULT 0');
+  }
+}
 
 const SEED = [
   ['بطاقة بلاي 10$', 'رصيد متجر رقمي يوصلك بعد المراجعة', '🎮', 2500, 'points'],
@@ -58,9 +77,16 @@ const SEED = [
   ['سماعة لاسلكية', 'طلب شراء بالدولار من غير ما يخصم نقاط', '🎧', 49, 'usd'],
 ];
 
+export function listActiveChannels(db) {
+  return db.prepare(
+    'SELECT id, chat_id, title, invite_url FROM required_channels WHERE active = 1 ORDER BY id ASC',
+  ).all();
+}
+
 export function openDatabase(dbPath, { seed = true } = {}) {
   const db = new DatabaseSync(dbPath);
   db.exec(SCHEMA);
+  migrate(db);
   if (seed) {
     const count = db.prepare('SELECT COUNT(*) AS n FROM products').get().n;
     if (Number(count) === 0) {
