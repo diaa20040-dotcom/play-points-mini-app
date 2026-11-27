@@ -18,7 +18,7 @@ const state = {
 };
 
 const view = document.querySelector('#view');
-const tier = document.querySelector('#tier');
+const headerStat = document.querySelector('#headerStat');
 const toast = document.querySelector('#toast');
 const tg = window.Telegram?.WebApp;
 
@@ -116,7 +116,7 @@ async function refresh() {
 
 function render() {
   if (!state.user) return;
-  tier.textContent = t(`tier.${state.user.tier.key}`);
+  headerStat.textContent = t('header.invites', { n: state.user.referralCount ?? 0 });
   updateChrome();
   clearMain();
   const screens = { home, store, referrals, board, support, admin: adminScreen };
@@ -127,7 +127,9 @@ function render() {
   view.classList.add('view');
   bind();
   const balance = view.querySelector('[data-count]');
-  if (balance) countUp(balance, state.tab === 'board' ? state.me.rank : state.user.points);
+  if (balance) {
+    countUp(balance, state.tab === 'board' ? state.me.referrals : state.user.points);
+  }
   if (state.tab === 'support') {
     setMain(t('main.sendTicket'), () => view.querySelector('#ticket-form')?.requestSubmit());
   }
@@ -135,13 +137,6 @@ function render() {
 
 function home() {
   const user = state.user;
-  const span = user.tier.next ? user.tier.next - user.tier.floor : 1;
-  const progress = user.tier.next
-    ? Math.max(4, Math.min(100, ((user.points - user.tier.floor) / span) * 100))
-    : 100;
-  const nextLine = user.tier.next
-    ? t('home.nextTier', { n: user.tier.next - user.points })
-  : t('home.maxTier');
   const featured = state.products.slice(0, 4).map(productCard).join('') || `<p class="empty">${esc(t('empty.store'))}</p>`;
   const activity = state.activity.map((item) => `
     <div class="person">
@@ -155,8 +150,7 @@ function home() {
       <h1 class="hello">${esc(t('home.hello', { name: user.name }))}</h1>
       <p class="balance" data-count>${user.points}</p>
       <p class="unit">${esc(t('home.point'))}</p>
-      <div class="bar"><span style="width:${progress}%"></span></div>
-      <p class="hint">${esc(t(`tier.${user.tier.key}`))} · ${esc(nextLine)}</p>
+      <p class="hint">${esc(t('home.tagline'))}</p>
       ${user.loanBalance > 0
     ? `<p class="hint" style="margin-top:8px">${esc(t('home.loan', { n: user.loanBalance }))} · ${esc(t('home.available', { n: user.availablePoints ?? user.points }))}</p>`
     : ''}
@@ -237,13 +231,13 @@ function board() {
     <div class="person ${person.mine ? 'mine' : ''}">
       <span class="medal m${person.rank <= 3 ? person.rank : ''}">${person.rank}</span>
       <div class="meta"><strong>${esc(person.name)}</strong><em>${esc(person.mine ? t('board.you') : t('board.player'))}</em></div>
-      <span class="pts">${person.points}</span>
+      <span class="pts">${person.referrals} ${esc(t('board.inviteUnit'))}</span>
     </div>`).join('');
   return `
     <section class="hero">
       <p class="kicker">${esc(t('board.rank'))}</p>
-      <p class="balance" data-count>${state.me.rank}</p>
-      <p class="unit">${esc(t('board.ofList'))}</p>
+      <p class="balance" data-count>${state.me.referrals}</p>
+      <p class="unit">${esc(t('board.ofList'))} · #${state.me.rank}</p>
     </section>
     <div class="stack" style="margin-top:14px">${rows}</div>
   `;

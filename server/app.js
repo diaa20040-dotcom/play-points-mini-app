@@ -54,9 +54,9 @@ export function createApp(options) {
   }
 
   function present(row) {
-    const next = tierOf(row.points);
     const points = Number(row.points);
     const loan = Number(row.loan_balance || 0);
+    const referralCount = referralCountOf(db, row.id);
     return {
       id: Number(row.id),
       name: row.name,
@@ -65,10 +65,10 @@ export function createApp(options) {
       points,
       loanBalance: loan,
       availablePoints: Math.max(0, points - loan),
+      referralCount,
       referralCode: row.referral_code,
       isAdmin: Number(row.is_admin) === 1,
       isBanned: Number(row.is_banned) === 1,
-      tier: next,
       checkinAvailable: row.last_checkin !== todayStamp(),
     };
   }
@@ -160,21 +160,25 @@ export function createApp(options) {
     const user = requireUser(req, res);
     if (!user) return;
     const rows = db.prepare(
-      'SELECT id, name, points FROM users ORDER BY points DESC, id ASC LIMIT 20',
+      `SELECT u.id, u.name,
+              (SELECT COUNT(*) FROM users i WHERE i.referred_by = u.id) AS referral_count
+       FROM users u
+       ORDER BY referral_count DESC, u.id ASC
+       LIMIT 20`,
     ).all();
     res.json({
       leaders: rows.map((row) => ({
         id: Number(row.id),
         name: row.name,
-        points: Number(row.points),
-        rank: rankOf(db, row.points, row.id),
+        referrals: Number(row.referral_count),
+        rank: referralRankOf(db, Number(row.referral_count), row.id),
         mine: Number(row.id) === Number(user.id),
       })),
       me: {
         id: Number(user.id),
         name: user.name,
-        points: Number(user.points),
-        rank: rankOf(db, user.points, user.id),
+        referrals: referralCountOf(db, user.id),
+        rank: referralRankOf(db, referralCountOf(db, user.id), user.id),
       },
     });
   });
@@ -619,19 +623,21 @@ function reload(db, id) {
   return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 }
 
-function rankOf(db, points, id) {
-  const row = db.prepare(
-    'SELECT COUNT(*) AS n FROM users WHERE points > ? OR (points = ? AND id < ?)',
-  ).get(points, points, id);
-  return Number(row.n) + 1;
+function referralCountOf(db, userId) {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM users WHERE referred_by = ?').get(userId);
+  return Number(row.n);
 }
 
-function tierOf(points) {
-  const value = Number(points);
-  if (value >= 5000) return { key: 'platinum', name: 'بلاتيني', floor: 5000, next: null };
-  if (value >= 2000) return { key: 'gold', name: 'ذهبي', floor: 2000, next: 5000 };
-  if (value >= 500) return { key: 'silver', name: 'فضي', floor: 500, next: 2000 };
-  return { key: 'bronze', name: 'برونزي', floor: 0, next: 500 };
+function referralRankOf(db, count, id) {
+  const row = db.prepare(
+    `SELECT COUNT(*) AS n FROM users u
+     WHERE (SELECT COUNT(*) FROM users i WHERE i.referred_by = u.id) > ?
+        OR (
+          (SELECT COUNT(*) FROM users i WHERE i.referred_by = u.id) = ?
+          AND u.id < ?
+        )`,
+  ).get(count, count, id);
+  return Number(row.n) + 1;
 }
 
 function activityOf(db, userId) {

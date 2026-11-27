@@ -172,22 +172,30 @@ test('a referral pays both people once and ignores self and repeat joins', async
   }
 });
 
-test('leaderboard ranks by points and still reports a user outside the page', async () => {
+test('leaderboard ranks by referral count', async () => {
   const ctx = await boot();
   try {
-    const low = await api(ctx.port, 'POST', '/api/session', {
+    const inviter = await api(ctx.port, 'POST', '/api/session', {
       body: { initData: makeInitData({ id: 10, first_name: 'نادر' }) },
     });
+    const code = inviter.json.user.referralCode;
     await api(ctx.port, 'POST', '/api/session', {
-      body: { initData: makeInitData({ id: 11, first_name: 'هدى' }) },
+      body: { initData: makeInitData({ id: 11, first_name: 'هدى' }), startParam: `ref_${code}` },
     });
-    const board = await api(ctx.port, 'GET', '/api/leaderboard', { cookie: low.cookie });
+    await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 12, first_name: 'ليلى' }), startParam: `ref_${code}` },
+    });
+    await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 13, first_name: 'سامي' }) },
+    });
+    const board = await api(ctx.port, 'GET', '/api/leaderboard', { cookie: inviter.cookie });
     assert.equal(board.status, 200);
-    assert.ok(board.json.leaders.length >= 2);
-    assert.equal(board.json.me.rank, 1);
-    const points = board.json.leaders.map((row) => row.points);
-    const sorted = [...points].sort((a, b) => b - a);
-    assert.deepEqual(points, sorted);
+    assert.equal(board.json.me.referrals, 2);
+    assert.equal(board.json.leaders[0].referrals, 2);
+    assert.equal(board.json.leaders[0].name, 'نادر');
+    const counts = board.json.leaders.map((row) => row.referrals);
+    const sorted = [...counts].sort((a, b) => b - a);
+    assert.deepEqual(counts, sorted);
   } finally {
     ctx.close();
   }
