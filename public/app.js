@@ -1,12 +1,3 @@
-const REASONS = {
-  welcome: 'رصيد ترحيبي',
-  invitee: 'هدية الدعوة',
-  inviter: 'مكافأة دعوة',
-  checkin: 'تسجيل يومي',
-  redeem: 'استبدال من المتجر',
-  adjust: 'تعديل من الأدمن',
-};
-
 const state = {
   tab: 'home',
   user: null,
@@ -48,10 +39,31 @@ document.querySelector('#tabs').addEventListener('click', (event) => {
   render();
 });
 
+document.querySelector('#langSwitch')?.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-lang]');
+  if (!button) return;
+  setLang(button.dataset.lang);
+  updateChrome();
+  render();
+});
+
 boot();
 
+function updateChrome() {
+  document.title = t('app.title');
+  document.querySelector('#brandTitle').textContent = t('app.name');
+  document.querySelector('#brandSub').textContent = t('app.sub');
+  document.querySelectorAll('#tabs button').forEach((button) => {
+    button.textContent = t(`tabs.${button.dataset.tab}`);
+  });
+  document.querySelectorAll('#langSwitch button').forEach((button) => {
+    button.classList.toggle('on', button.dataset.lang === getLang());
+  });
+}
+
 async function boot() {
-  view.innerHTML = '<p class="empty">بنجهّز صفحتك…</p>';
+  updateChrome();
+  view.innerHTML = `<p class="empty">${esc(t('boot.loading'))}</p>`;
   const params = new URLSearchParams(location.search);
   const fromLink = params.get('ref') || '';
   const startParam = tg?.initDataUnsafe?.start_param || (fromLink ? `ref_${fromLink.replace(/^ref_/, '')}` : '');
@@ -65,7 +77,7 @@ async function boot() {
     state.user = session.user;
     await refresh();
   } catch (error) {
-    view.innerHTML = `<div class="panel"><h2>مش قادرين نفتح الحساب</h2><p>${esc(error.message)}</p></div>`;
+    view.innerHTML = `<div class="panel"><h2>${esc(t('boot.fail'))}</h2><p>${esc(error.message)}</p></div>`;
   }
 }
 
@@ -99,7 +111,8 @@ async function refresh() {
 
 function render() {
   if (!state.user) return;
-  tier.textContent = state.user.tier.name;
+  tier.textContent = t(`tier.${state.user.tier.key}`);
+  updateChrome();
   clearMain();
   const screens = { home, store, referrals, board, support, admin: adminScreen };
   const screen = screens[state.tab] || home;
@@ -109,9 +122,9 @@ function render() {
   view.classList.add('view');
   bind();
   const balance = view.querySelector('[data-count]');
-  if (balance) countUp(balance, state.user.points);
+  if (balance) countUp(balance, state.tab === 'board' ? state.me.rank : state.user.points);
   if (state.tab === 'support') {
-    setMain('إرسال الرسالة', () => view.querySelector('#ticket-form')?.requestSubmit());
+    setMain(t('main.sendTicket'), () => view.querySelector('#ticket-form')?.requestSubmit());
   }
 }
 
@@ -122,40 +135,42 @@ function home() {
     ? Math.max(4, Math.min(100, ((user.points - user.tier.floor) / span) * 100))
     : 100;
   const nextLine = user.tier.next
-    ? `${user.tier.next - user.points} نقطة للمستوى الجاي`
-    : 'وصلت لأعلى مستوى';
-  const featured = state.products.slice(0, 4).map(productCard).join('') || '<p class="empty">المتجر فاضي لسه</p>';
+    ? t('home.nextTier', { n: user.tier.next - user.points })
+  : t('home.maxTier');
+  const featured = state.products.slice(0, 4).map(productCard).join('') || `<p class="empty">${esc(t('empty.store'))}</p>`;
   const activity = state.activity.map((item) => `
     <div class="person">
-      <div class="meta"><strong>${esc(REASONS[item.reason] || item.reason)}</strong></div>
+      <div class="meta"><strong>${esc(reasonLabel(item.reason))}</strong></div>
       <span class="pts">${item.delta > 0 ? '+' : ''}${item.delta}</span>
     </div>`).join('');
   return `
-    ${state.user.username === 'demo' ? '<div class="banner">دي معاينة بره تيليجرام. جوه البوت الاسم والنقاط هيبقوا بتوعك.</div>' : ''}
+    ${state.user.username === 'demo' ? `<div class="banner">${esc(t('demo.banner'))}</div>` : ''}
     <section class="hero">
-      <p class="kicker">رصيدك</p>
-      <h1 class="hello">أهلاً، ${esc(user.name)}</h1>
+      <p class="kicker">${esc(t('home.balance'))}</p>
+      <h1 class="hello">${esc(t('home.hello', { name: user.name }))}</h1>
       <p class="balance" data-count>${user.points}</p>
-      <p class="unit">نقطة</p>
+      <p class="unit">${esc(t('home.point'))}</p>
       <div class="bar"><span style="width:${progress}%"></span></div>
-      <p class="hint">${esc(user.tier.name)} · ${esc(nextLine)}</p>
+      <p class="hint">${esc(t(`tier.${user.tier.key}`))} · ${esc(nextLine)}</p>
     </section>
     <div class="grid">
-      <button class="tile" type="button" data-go="store"><i>🛍️</i><b>المتجر</b><span>نقاط أو دولار</span></button>
-      <button class="tile" type="button" data-go="referrals"><i>🎁</i><b>إحالات</b><span>+50 لكل صاحب</span></button>
-      <button class="tile" type="button" data-checkin ${user.checkinAvailable ? '' : 'disabled'}><i>✨</i><b>تسجيل اليوم</b><span>${user.checkinAvailable ? '+15 نقطة' : 'ارجع بكرة'}</span></button>
-      <button class="tile" type="button" data-go="support"><i>💬</i><b>الدعم</b><span>لو حصل مشكلة</span></button>
+      <button class="tile" type="button" data-go="store"><i>🛍️</i><b>${esc(t('home.tile.store'))}</b><span>${esc(t('home.tile.storeHint'))}</span></button>
+      <button class="tile" type="button" data-go="referrals"><i>🎁</i><b>${esc(t('home.tile.referrals'))}</b><span>${esc(t('home.tile.referralsHint'))}</span></button>
+      <button class="tile" type="button" data-checkin ${user.checkinAvailable ? '' : 'disabled'}><i>✨</i><b>${esc(t('home.tile.checkin'))}</b><span>${esc(user.checkinAvailable ? t('home.tile.checkinOn') : t('home.tile.checkinOff'))}</span></button>
+      <button class="tile" type="button" data-go="support"><i>💬</i><b>${esc(t('home.tile.support'))}</b><span>${esc(t('home.tile.supportHint'))}</span></button>
     </div>
-    <div class="section-title"><h2>لمعة المتجر</h2><span>اسحب</span></div>
+    <div class="section-title"><h2>${esc(t('home.featured'))}</h2><span>${esc(t('home.swipe'))}</span></div>
     <div class="rail">${featured}</div>
-    <div class="section-title"><h2>آخر الحركة</h2></div>
-    <div class="stack">${activity || '<p class="empty">لسه مفيش حركة</p>'}</div>
-    ${user.isAdmin ? '<button class="btn" type="button" data-go="admin" style="margin-top:14px;width:100%">لوحة الأدمن</button>' : '<button class="ghost" type="button" data-go="admin" style="margin-top:14px;width:100%">دخول الأدمن</button>'}
+    <div class="section-title"><h2>${esc(t('home.activity'))}</h2></div>
+    <div class="stack">${activity || `<p class="empty">${esc(t('empty.activity'))}</p>`}</div>
+    ${user.isAdmin
+    ? `<button class="btn" type="button" data-go="admin" style="margin-top:14px;width:100%">${esc(t('home.admin'))}</button>`
+    : `<button class="ghost" type="button" data-go="admin" style="margin-top:14px;width:100%">${esc(t('home.adminUnlock'))}</button>`}
   `;
 }
 
 function store() {
-  const cards = state.products.map(productCard).join('') || '<p class="empty">مفيش منتجات دلوقتي</p>';
+  const cards = state.products.map(productCard).join('') || `<p class="empty">${esc(t('empty.products'))}</p>`;
   const orders = state.orders.map((order) => `
     <div class="ticket">
       <div class="meta">
@@ -164,10 +179,10 @@ function store() {
       </div>
     </div>`).join('');
   return `
-    <div class="section-title"><h2>المتجر</h2><span>${state.products.length} منتج</span></div>
+    <div class="section-title"><h2>${esc(t('store.title'))}</h2><span>${esc(t('store.count', { n: state.products.length }))}</span></div>
     <div class="stack">${cards}</div>
-    <div class="section-title"><h2>طلباتي</h2></div>
-    <div class="stack">${orders || '<p class="empty">لسه ما طلبتش حاجة</p>'}</div>
+    <div class="section-title"><h2>${esc(t('store.myOrders'))}</h2></div>
+    <div class="stack">${orders || `<p class="empty">${esc(t('empty.orders'))}</p>`}</div>
   `;
 }
 
@@ -180,7 +195,9 @@ function productCard(product) {
       <p>${esc(product.description || '')}</p>
       <span class="price ${product.currency}">${esc(priceText(product))}</span>
       <button class="btn" type="button" data-buy="${product.id}" ${afford ? 'disabled' : ''}>
-        ${product.currency === 'points' ? (afford ? 'نقاطك لا تكفي' : 'استبدل') : 'اطلب بالدولار'}
+        ${esc(product.currency === 'points'
+    ? (afford ? t('product.shortPoints') : t('product.redeem'))
+    : t('product.usd'))}
       </button>
     </article>`;
 }
@@ -188,21 +205,21 @@ function productCard(product) {
 function referrals() {
   const data = state.referrals;
   const people = data.invited.map((person) => `
-    <div class="person"><div class="meta"><strong>${esc(person.name)}</strong><em>انضم عن طريقك</em></div></div>
+    <div class="person"><div class="meta"><strong>${esc(person.name)}</strong><em>${esc(t('referrals.joined'))}</em></div></div>
   `).join('');
   return `
     <section class="card sheen">
-      <p class="kicker">كودك</p>
+      <p class="kicker">${esc(t('referrals.code'))}</p>
       <div class="code">${esc(data.code)}</div>
       <p class="link">${esc(data.link)}</p>
       <div class="row-actions" style="justify-content:center">
-        <button class="btn" type="button" data-copy>انسخ الرابط</button>
-        <button class="ghost" type="button" data-share>شارك في تيليجرام</button>
+        <button class="btn" type="button" data-copy>${esc(t('referrals.copy'))}</button>
+        <button class="ghost" type="button" data-share>${esc(t('referrals.share'))}</button>
       </div>
-      <p class="hint" style="text-align:center">صاحبك ياخد ${data.reward.invitee} وانت ${data.reward.inviter}. مرة واحدة.</p>
+      <p class="hint" style="text-align:center">${esc(t('referrals.reward', data.reward))}</p>
     </section>
-    <div class="section-title"><h2>اللي دعوتهم</h2><span>${data.invited.length}</span></div>
-    <div class="stack">${people || '<p class="empty">لسه محدش دخل من لينكك</p>'}</div>
+    <div class="section-title"><h2>${esc(t('referrals.list'))}</h2><span>${data.invited.length}</span></div>
+    <div class="stack">${people || `<p class="empty">${esc(t('empty.invited'))}</p>`}</div>
   `;
 }
 
@@ -210,14 +227,14 @@ function board() {
   const rows = state.leaders.map((person) => `
     <div class="person ${person.mine ? 'mine' : ''}">
       <span class="medal m${person.rank <= 3 ? person.rank : ''}">${person.rank}</span>
-      <div class="meta"><strong>${esc(person.name)}</strong><em>${person.mine ? 'انت' : 'لاعب'}</em></div>
+      <div class="meta"><strong>${esc(person.name)}</strong><em>${esc(person.mine ? t('board.you') : t('board.player'))}</em></div>
       <span class="pts">${person.points}</span>
     </div>`).join('');
   return `
     <section class="hero">
-      <p class="kicker">ترتيبك</p>
+      <p class="kicker">${esc(t('board.rank'))}</p>
       <p class="balance" data-count>${state.me.rank}</p>
-      <p class="unit">من أصل القائمة</p>
+      <p class="unit">${esc(t('board.ofList'))}</p>
     </section>
     <div class="stack" style="margin-top:14px">${rows}</div>
   `;
@@ -235,13 +252,13 @@ function support() {
     </article>`).join('');
   return `
     <form class="panel" id="ticket-form">
-      <h2 style="margin:0 0 8px">في مشكلة؟</h2>
-      <label>العنوان<input name="subject" maxlength="80" required placeholder="مثال: الطلب ما وصل"></label>
-      <label>التفاصيل<textarea name="message" maxlength="1000" required placeholder="احكيلنا إيه اللي حصل"></textarea></label>
-      <button class="btn" type="submit">إرسال</button>
+      <h2 style="margin:0 0 8px">${esc(t('support.title'))}</h2>
+      <label>${esc(t('support.subject'))}<input name="subject" maxlength="80" required placeholder="${esc(t('support.subjectPh'))}"></label>
+      <label>${esc(t('support.message'))}<textarea name="message" maxlength="1000" required placeholder="${esc(t('support.messagePh'))}"></textarea></label>
+      <button class="btn" type="submit">${esc(t('support.send'))}</button>
     </form>
-    <div class="section-title"><h2>تذاكرك</h2></div>
-    <div class="stack">${tickets || '<p class="empty">مفيش تذاكر</p>'}</div>
+    <div class="section-title"><h2>${esc(t('support.yours'))}</h2></div>
+    <div class="stack">${tickets || `<p class="empty">${esc(t('empty.tickets'))}</p>`}</div>
   `;
 }
 
@@ -249,10 +266,10 @@ function adminScreen() {
   if (!state.user.isAdmin) {
     return `
       <form class="panel" id="unlock-form">
-        <h2 style="margin-top:0">لوحة الأدمن</h2>
-        <p class="hint">اكتب رمز الأدمن عشان تضيف المنتجات وترد على الدعم.</p>
-        <label>الرمز<input name="code" autocomplete="off" required></label>
-        <button class="btn" type="submit">دخول</button>
+        <h2 style="margin-top:0">${esc(t('admin.panel'))}</h2>
+        <p class="hint">${esc(t('admin.hint'))}</p>
+        <label>${esc(t('admin.pin'))}<input name="code" autocomplete="off" required></label>
+        <button class="btn" type="submit">${esc(t('admin.enter'))}</button>
       </form>`;
   }
   const editing = state.editing;
@@ -263,16 +280,16 @@ function adminScreen() {
         <em>${esc(priceText(product))}</em>
       </div>
       <div class="row-actions">
-        <button class="ghost" type="button" data-edit="${product.id}">تعديل</button>
-        <button class="ghost" type="button" data-hide="${product.id}">إخفاء</button>
+        <button class="ghost" type="button" data-edit="${product.id}">${esc(t('admin.edit'))}</button>
+        <button class="ghost" type="button" data-hide="${product.id}">${esc(t('admin.hide'))}</button>
       </div>
     </div>`).join('');
   const tickets = state.adminTickets.map((ticket) => `
     <form class="panel" data-reply="${ticket.id}">
       <strong>${esc(ticket.userName || '')} · ${esc(ticket.subject)}</strong>
       <p>${esc(ticket.message)}</p>
-      <label>الرد<textarea name="reply" required>${esc(ticket.reply || '')}</textarea></label>
-      <button class="btn" type="submit">إرسال الرد</button>
+      <label>${esc(t('admin.reply'))}<textarea name="reply" required>${esc(ticket.reply || '')}</textarea></label>
+      <button class="btn" type="submit">${esc(t('admin.sendReply'))}</button>
     </form>`).join('');
   const orders = state.adminOrders.filter((order) => order.status === 'pending').map((order) => `
     <div class="ticket">
@@ -280,35 +297,41 @@ function adminScreen() {
         <strong>${esc(order.userName)} · ${esc(order.productName)}</strong>
         <em>${esc(priceText(order))}</em>
       </div>
-      <button class="btn" type="button" data-fulfill="${order.id}">تم التسليم</button>
+      <button class="btn" type="button" data-fulfill="${order.id}">${esc(t('admin.fulfill'))}</button>
     </div>`).join('');
   return `
     <form class="panel" id="product-form">
-      <h2 style="margin-top:0">${editing ? 'تعديل منتج' : 'منتج جديد'}</h2>
-      <label>الاسم<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
-      <label>الوصف<input name="description" maxlength="280" value="${esc(editing?.description || '')}"></label>
-      <label>أيقونة<input name="emoji" maxlength="8" value="${esc(editing?.emoji || '🎁')}"></label>
-      <label>السعر<input name="price" type="number" min="0.01" step="0.01" required value="${editing?.price ?? ''}"></label>
+      <h2 style="margin-top:0">${esc(editing ? t('admin.editProduct') : t('admin.newProduct'))}</h2>
+      <label>${esc(t('admin.name'))}<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
+      <label>${esc(t('admin.desc'))}<input name="description" maxlength="280" value="${esc(editing?.description || '')}"></label>
+      <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="${esc(editing?.emoji || '🎁')}"></label>
+      <label>${esc(t('admin.price'))}<input name="price" type="number" min="0.01" step="0.01" required value="${editing?.price ?? ''}"></label>
       <div class="seg">
-        <button class="ghost" type="button" data-currency="points">بالنقاط</button>
-        <button class="ghost" type="button" data-currency="usd">بالدولار</button>
+        <button class="ghost" type="button" data-currency="points">${esc(t('admin.byPoints'))}</button>
+        <button class="ghost" type="button" data-currency="usd">${esc(t('admin.byUsd'))}</button>
       </div>
-      <p class="hint" id="currency-label">السعر الحالي: ${state.currency === 'points' ? 'نقاط' : 'دولار'}</p>
-      <button class="btn" type="submit">${editing ? 'حفظ التعديل' : 'إضافة المنتج'}</button>
+      <p class="hint" id="currency-label">${esc(currencyKindLabel(state.currency))}</p>
+      <button class="btn" type="submit">${esc(editing ? t('admin.updateProduct') : t('admin.saveProduct'))}</button>
     </form>
-    <div class="section-title"><h2>المنتجات</h2></div>
-    <div class="stack">${products || '<p class="empty">لسه مفيش</p>'}</div>
+    <div class="section-title"><h2>${esc(t('admin.products'))}</h2></div>
+    <div class="stack">${products || `<p class="empty">${esc(t('empty.adminProducts'))}</p>`}</div>
     <form class="panel" id="points-form" style="margin-top:12px">
-      <h2 style="margin-top:0">تعديل نقاط</h2>
-      <label>رقم المستخدم<input name="userId" type="number" required value="${state.me?.id || ''}"></label>
-      <label>الفرق<input name="delta" type="number" required placeholder="50 أو -20"></label>
-      <button class="btn" type="submit">تطبيق</button>
+      <h2 style="margin-top:0">${esc(t('admin.points'))}</h2>
+      <label>${esc(t('admin.userId'))}<input name="userId" type="number" required value="${state.me?.id || ''}"></label>
+      <label>${esc(t('admin.delta'))}<input name="delta" type="number" required placeholder="${esc(t('admin.deltaPh'))}"></label>
+      <button class="btn" type="submit">${esc(t('admin.apply'))}</button>
     </form>
-    <div class="section-title"><h2>طلبات الدولار</h2></div>
-    <div class="stack">${orders || '<p class="empty">مفيش طلبات معلّقة</p>'}</div>
-    <div class="section-title"><h2>تذاكر الدعم</h2></div>
-    <div class="stack">${tickets || '<p class="empty">مفيش تذاكر</p>'}</div>
+    <div class="section-title"><h2>${esc(t('admin.usdOrders'))}</h2></div>
+    <div class="stack">${orders || `<p class="empty">${esc(t('empty.pendingOrders'))}</p>`}</div>
+    <div class="section-title"><h2>${esc(t('admin.tickets'))}</h2></div>
+    <div class="stack">${tickets || `<p class="empty">${esc(t('empty.tickets'))}</p>`}</div>
   `;
+}
+
+function currencyKindLabel(currency) {
+  return t('admin.priceKind', {
+    kind: currency === 'points' ? t('admin.kindPoints') : t('admin.kindUsd'),
+  });
 }
 
 function bind() {
@@ -328,7 +351,7 @@ function bind() {
     try {
       const result = await call('/api/checkin', { method: 'POST', body: {} });
       state.user = result.user;
-      note(result.already ? 'سجلت النهاردة خلاص' : 'زاد رصيدك 15 نقطة');
+      note(result.already ? t('toast.checkinDone') : t('toast.checkinOk'));
       haptic(result.already ? 'warning' : 'success');
       await refresh();
     } catch (error) {
@@ -341,13 +364,13 @@ function bind() {
   view.querySelector('[data-copy]')?.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(state.referrals.link);
-      note('الرابط اتنسخ');
+      note(t('toast.copied'));
     } catch {
       note(state.referrals.link);
     }
   });
   view.querySelector('[data-share]')?.addEventListener('click', () => {
-    const url = `https://t.me/share/url?url=${encodeURIComponent(state.referrals.link)}&text=${encodeURIComponent('ادخل بلاي بوينتس واكسب نقاط من لينكي')}`;
+    const url = `https://t.me/share/url?url=${encodeURIComponent(state.referrals.link)}&text=${encodeURIComponent(t('referrals.shareText'))}`;
     if (tg?.openTelegramLink) tg.openTelegramLink(url);
     else window.open(url, '_blank', 'noopener');
   });
@@ -359,7 +382,7 @@ function bind() {
     button.addEventListener('click', () => {
       state.currency = button.dataset.currency;
       const label = view.querySelector('#currency-label');
-      if (label) label.textContent = `السعر الحالي: ${state.currency === 'points' ? 'نقاط' : 'دولار'}`;
+      if (label) label.textContent = currencyKindLabel(state.currency);
     });
   });
   view.querySelectorAll('[data-edit]').forEach((button) => {
@@ -372,7 +395,7 @@ function bind() {
   view.querySelectorAll('[data-hide]').forEach((button) => {
     button.addEventListener('click', async () => {
       await call(`/api/products/${button.dataset.hide}`, { method: 'DELETE' });
-      note('المنتج اختفى من المتجر');
+      note(t('toast.productHidden'));
       await refresh();
     });
   });
@@ -382,7 +405,7 @@ function bind() {
         method: 'POST',
         body: { status: 'fulfilled' },
       });
-      note('الطلب اتعلم عليه تم التسليم');
+      note(t('toast.orderDone'));
       await refresh();
     });
   });
@@ -394,13 +417,12 @@ function bind() {
         method: 'POST',
         body: { reply, status: 'answered' },
       });
-      note('الرد اتبعت');
+      note(t('toast.replySent'));
       await refresh();
     });
   });
   if (state.tab === 'admin' && state.user.isAdmin) {
-    const current = state.editing?.currency || state.currency;
-    state.currency = current;
+    state.currency = state.editing?.currency || state.currency;
   }
 }
 
@@ -408,7 +430,7 @@ async function buy(productId) {
   try {
     const result = await call('/api/orders', { method: 'POST', body: { productId } });
     state.user = result.user;
-    note(result.order.currency === 'points' ? 'تم الخصم والطلب جاهز' : 'طلب الدولار وصل للأدمن');
+    note(result.order.currency === 'points' ? t('toast.boughtPoints') : t('toast.boughtUsd'));
     haptic('success');
     await refresh();
   } catch (error) {
@@ -427,7 +449,7 @@ async function onTicket(event) {
       body: { subject: data.get('subject'), message: data.get('message') },
     });
     form.reset();
-    note('وصلنا رسالتك');
+    note(t('toast.ticketSent'));
     haptic('success');
     await refresh();
   } catch (error) {
@@ -441,7 +463,7 @@ async function onUnlock(event) {
   try {
     const result = await call('/api/admin/unlock', { method: 'POST', body: { code } });
     state.user = result.user;
-    note('أهلاً في لوحة الأدمن');
+    note(t('toast.adminHi'));
     await refresh();
   } catch (error) {
     note(error.message);
@@ -465,7 +487,7 @@ async function onProduct(event) {
       await call('/api/products', { method: 'POST', body });
     }
     state.editing = null;
-    note('المنتج اتحفظ');
+    note(t('toast.productSaved'));
     await refresh();
   } catch (error) {
     note(error.message);
@@ -480,7 +502,7 @@ async function onPoints(event) {
       method: 'POST',
       body: { userId: Number(data.userId), delta: Number(data.delta) },
     });
-    note('الرصيد اتحدث');
+    note(t('toast.pointsUpdated'));
     await refresh();
   } catch (error) {
     note(error.message);
@@ -489,27 +511,27 @@ async function onPoints(event) {
 
 function priceText(item) {
   if (item.currency === 'usd') return `$${Number(item.price)}`;
-  return `${Number(item.price)} نقطة`;
+  return t('price.points', { n: Number(item.price) });
 }
 
 function statusLabel(status) {
-  return { pending: 'قيد المراجعة', fulfilled: 'تم', rejected: 'مرفوض' }[status] || status;
+  return t(`status.${status}`) || status;
 }
 
 function ticketStatus(status) {
-  return { open: 'مفتوحة', answered: 'تم الرد', closed: 'مقفولة' }[status] || status;
+  return t(`ticket.${status}`) || status;
 }
 
 async function call(path, { method = 'GET', body } = {}) {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'accept-language': getLang() },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.message || 'حصل خطأ');
+    const error = new Error(data.error ? t(`errors.${data.error}`) : (data.message || t('errors.generic')));
     error.data = data;
     throw error;
   }

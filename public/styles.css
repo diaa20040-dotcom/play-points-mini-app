@@ -125,6 +125,39 @@ button, input, textarea { font-family: inherit; }
   animation: spin 10s linear infinite;
 }
 
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.lang-switch {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+
+.lang-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lang-switch button.on {
+  color: #2a1c04;
+  background: linear-gradient(180deg, #ffe7a3, #f6c453);
+}
+
 .tier {
   border: 1px solid rgba(246, 196, 83, 0.45);
   color: var(--gold-2);

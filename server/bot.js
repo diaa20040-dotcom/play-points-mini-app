@@ -37,12 +37,12 @@ export async function configureBot(token, publicUrl) {
   await call(token, 'setChatMenuButton', {
     menu_button: {
       type: 'web_app',
-      text: 'بلاي بوينتس',
+      text: 'Open',
       web_app: { url: publicUrl },
     },
   });
   await call(token, 'setMyCommands', {
-    commands: [{ command: 'start', description: 'افتح تطبيق النقاط' }],
+    commands: [{ command: 'start', description: 'Open Play Points' }],
   });
   const about = 'اجمع نقاط، ادعُ أصحابك، واستبدلها من المتجر.';
   await call(token, 'setMyDescription', { description: about });
@@ -69,9 +69,9 @@ export async function pollBot(token, publicUrl) {
         const url = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
         await call(token, 'sendMessage', {
           chat_id: message.chat.id,
-          text: 'أهلاً بيك في بلاي بوينتس.\nشوف رصيدك، ادعُ أصحابك، واطلب من المتجر.',
+          text: 'Welcome to Play Points.\nCheck your balance, invite friends, and shop.',
           reply_markup: {
-            inline_keyboard: [[{ text: 'افتح بلاي بوينتس', web_app: { url } }]],
+            inline_keyboard: [[{ text: 'Open', web_app: { url } }]],
           },
         });
       }

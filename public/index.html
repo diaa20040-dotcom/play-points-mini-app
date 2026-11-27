@@ -24,11 +24,17 @@
       <div class="brand">
         <span class="gem" aria-hidden="true"></span>
         <div>
-          <strong>بلاي بوينتس</strong>
-          <small>Play Points</small>
+          <strong id="brandTitle">بلاي بوينتس</strong>
+          <small id="brandSub">Play Points</small>
         </div>
       </div>
-      <div class="tier" id="tier">برونزي</div>
+      <div class="top-actions">
+        <div class="lang-switch" id="langSwitch" aria-label="Language">
+          <button type="button" data-lang="ar" class="on">عربي</button>
+          <button type="button" data-lang="en">EN</button>
+        </div>
+        <div class="tier" id="tier">—</div>
+      </div>
     </header>
     <main id="view" class="view"></main>
     <p class="credit">Built with BrainDaemon · Daemon Omega</p>
@@ -43,6 +49,7 @@
     </nav>
   </div>
   <div class="toast" id="toast" role="status"></div>
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
