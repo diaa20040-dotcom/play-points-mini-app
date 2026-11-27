@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import crypto from 'node:crypto';
-import { openDatabase, todayStamp } from './db.js';
+import { getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
 import {
   codeFor,
   cookieHeader,
@@ -15,8 +15,6 @@ import {
 } from './auth.js';
 
 const WELCOME = 100;
-const INVITER_BONUS = 50;
-const INVITEE_BONUS = 25;
 const CHECKIN = 15;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -136,9 +134,11 @@ export function createApp(options) {
   });
 
   app.get('/api/config', (_req, res) => {
+    const reward = getReferralRewards(db);
     res.json({
       botUsername: app.locals.botUsername || '',
       allowDemo: Boolean(options.allowDemo),
+      referralReward: reward,
     });
   });
 
@@ -193,7 +193,7 @@ export function createApp(options) {
     res.json({
       code: user.referral_code,
       link: `https://t.me/${username}?startapp=ref_${user.referral_code}`,
-      reward: { inviter: INVITER_BONUS, invitee: INVITEE_BONUS },
+      reward: getReferralRewards(db),
       invited: invited.map((row) => ({ name: row.name, createdAt: row.created_at })),
     });
   });
@@ -544,6 +544,28 @@ export function createApp(options) {
     res.status(201).json({ channel: presentChannel(row) });
   });
 
+  app.get('/api/admin/settings', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({ referralReward: getReferralRewards(db) });
+  });
+
+  app.post('/api/admin/settings/referrals', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const inviter = Number(req.body?.inviter);
+    const invitee = Number(req.body?.invitee);
+    if (!Number.isInteger(inviter) || !Number.isInteger(invitee)) {
+      res.status(400).json({ error: 'invalid_settings', message: 'قيم غير صالحة' });
+      return;
+    }
+    if (inviter < 0 || inviter > 100000 || invitee < 0 || invitee > 100000) {
+      res.status(400).json({ error: 'invalid_settings', message: 'المدى من 0 إلى 100000' });
+      return;
+    }
+    setSetting(db, 'referral_inviter', inviter);
+    setSetting(db, 'referral_invitee', invitee);
+    res.json({ referralReward: getReferralRewards(db) });
+  });
+
   app.delete('/api/admin/channels/:id', (req, res) => {
     if (!requireAdmin(req, res)) return;
     const info = db.prepare('UPDATE required_channels SET active = 0 WHERE id = ? AND active = 1').run(Number(req.params.id));
@@ -601,10 +623,11 @@ function createUser(db, profile, startParam, admin) {
   if (ref && ref !== referral) {
     const inviter = db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref);
     if (inviter && Number(inviter.id) !== id) {
-      db.prepare('UPDATE users SET referred_by = ?, points = points + ? WHERE id = ?').run(inviter.id, INVITEE_BONUS, id);
-      db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(INVITER_BONUS, inviter.id);
-      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, INVITEE_BONUS, 'invitee', now);
-      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(inviter.id, INVITER_BONUS, 'inviter', now);
+      const reward = getReferralRewards(db);
+      db.prepare('UPDATE users SET referred_by = ?, points = points + ? WHERE id = ?').run(inviter.id, reward.invitee, id);
+      db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(reward.inviter, inviter.id);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, reward.invitee, 'invitee', now);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(inviter.id, reward.inviter, 'inviter', now);
     }
   }
   return reload(db, id);

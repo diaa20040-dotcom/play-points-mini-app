@@ -505,6 +505,37 @@ test('admin can ban a user and blocked sessions stop working', async () => {
   }
 });
 
+test('admin can change referral reward amounts', async () => {
+  const ctx = await boot();
+  try {
+    const admin = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 93, first_name: 'Admin3', username: 'adm3n' }) },
+    });
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: admin.cookie,
+      body: { code: 'admin-test' },
+    });
+    const saved = await api(ctx.port, 'POST', '/api/admin/settings/referrals', {
+      cookie: admin.cookie,
+      body: { inviter: 80, invitee: 40 },
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json.referralReward.inviter, 80);
+    const inviter = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 94, first_name: 'داعي' }) },
+    });
+    const code = inviter.json.user.referralCode;
+    const friend = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 95, first_name: 'صديق' }), startParam: `ref_${code}` },
+    });
+    assert.equal(friend.json.user.points, 100 + 40);
+    const inviterAfter = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
+    assert.equal(inviterAfter.json.user.points, 100 + 80);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('admin can add a required channel record', async () => {
   const ctx = await boot();
   try {

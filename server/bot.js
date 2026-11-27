@@ -40,18 +40,20 @@ async function call(token, method, body) {
 function welcomeHtml(name) {
   const who = name ? `${escapeHtml(name)}` : 'صديقي';
   return [
-    '⭐️💎✨',
+    '✨💎⭐️  <b>Play Points</b>  ⭐️💎✨',
     '',
     `👋 <b>${who}</b>`,
     '',
     '🔥 <b>جميع ما تحتاجه لنقاط التشغيل موجود هنا</b>',
+    '<i>Everything you need for Play Points is here</i>',
     '',
-    '🎮 رصيدك ونقاطك',
-    '🎁 إحالات ومكافآت',
-    '🛍️ متجر الاستبدال',
+    '🎮 رصيدك · نقاطك',
+    '🎁 إحالات بمكافآت',
+    '🛍️ متجر استبدال',
     '🏅 متصدّرو الدعوات',
     '',
-    '🚀 اضغط <b>Open</b>',
+    '〰️〰️〰️',
+    '🚀 <b>Open</b>',
   ].join('\n');
 }
 

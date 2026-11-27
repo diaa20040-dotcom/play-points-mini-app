@@ -15,6 +15,7 @@ const state = {
   adminReferrals: null,
   currency: 'points',
   editing: null,
+  referralReward: { inviter: 50, invitee: 25 },
 };
 
 const view = document.querySelector('#view');
@@ -67,6 +68,12 @@ function updateChrome() {
 async function boot() {
   updateChrome();
   view.innerHTML = `<p class="empty">${esc(t('boot.loading'))}</p>`;
+  try {
+    const config = await call('/api/config');
+    if (config.referralReward) state.referralReward = config.referralReward;
+  } catch {
+    /* use defaults */
+  }
   const params = new URLSearchParams(location.search);
   const fromLink = params.get('ref') || '';
   const startParam = tg?.initDataUnsafe?.start_param || (fromLink ? `ref_${fromLink.replace(/^ref_/, '')}` : '');
@@ -102,14 +109,16 @@ async function refresh() {
   state.referrals = referrals;
   state.tickets = tickets.tickets;
   if (state.user.isAdmin) {
-    const [adminTickets, adminOrders, adminChannels] = await Promise.all([
+    const [adminTickets, adminOrders, adminChannels, adminSettings] = await Promise.all([
       call('/api/admin/tickets'),
       call('/api/admin/orders'),
       call('/api/admin/channels'),
+      call('/api/admin/settings'),
     ]);
     state.adminTickets = adminTickets.tickets;
     state.adminOrders = adminOrders.orders;
     state.adminChannels = (adminChannels.channels || []).filter((item) => item.active);
+    state.referralReward = adminSettings.referralReward || state.referralReward;
   }
   render();
 }
@@ -129,9 +138,6 @@ function render() {
   const balance = view.querySelector('[data-count]');
   if (balance) {
     countUp(balance, state.tab === 'board' ? state.me.referrals : state.user.points);
-  }
-  if (state.tab === 'support') {
-    setMain(t('main.sendTicket'), () => view.querySelector('#ticket-form')?.requestSubmit());
   }
 }
 
@@ -353,6 +359,13 @@ function adminScreen() {
       <button class="btn" type="submit">${esc(t('admin.search'))}</button>
     </form>
     ${memberCard}
+    <form class="panel" id="referral-reward-form">
+      <h2 style="margin-top:0">${esc(t('admin.refRewards'))}</h2>
+      <p class="hint">${esc(t('admin.refRewardsHint'))}</p>
+      <label>${esc(t('admin.refInviterPts'))}<input name="inviter" type="number" min="0" max="100000" required value="${state.referralReward.inviter}"></label>
+      <label>${esc(t('admin.refInviteePts'))}<input name="invitee" type="number" min="0" max="100000" required value="${state.referralReward.invitee}"></label>
+      <button class="btn" type="submit">${esc(t('admin.refSave'))}</button>
+    </form>
     <form class="panel" id="product-form">
       <h2 style="margin-top:0">${esc(editing ? t('admin.editProduct') : t('admin.newProduct'))}</h2>
       <label>${esc(t('admin.name'))}<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
@@ -444,6 +457,7 @@ function bind() {
   view.querySelector('#points-quick-form')?.addEventListener('submit', onQuickPoints);
   view.querySelector('#loan-form')?.addEventListener('submit', onLoan);
   view.querySelector('#channel-form')?.addEventListener('submit', onChannelAdd);
+  view.querySelector('#referral-reward-form')?.addEventListener('submit', onReferralSettings);
   view.querySelector('[data-ban]')?.addEventListener('click', () => modBan(state.adminMember?.id, true));
   view.querySelector('[data-unban]')?.addEventListener('click', () => modBan(state.adminMember?.id, false));
   view.querySelectorAll('[data-drop-channel]').forEach((button) => {
@@ -632,6 +646,22 @@ async function onLoan(event) {
     const lookup = await call(`/api/admin/users?q=${data.get('userId')}`);
     state.adminMember = lookup.user;
     state.adminReferrals = lookup.referrals;
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onReferralSettings(event) {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  try {
+    const result = await call('/api/admin/settings/referrals', {
+      method: 'POST',
+      body: { inviter: Number(data.inviter), invitee: Number(data.invitee) },
+    });
+    state.referralReward = result.referralReward;
+    note(t('toast.refRewardsSaved'));
     render();
   } catch (error) {
     note(error.message);

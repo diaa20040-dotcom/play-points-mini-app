@@ -57,7 +57,14 @@ CREATE TABLE IF NOT EXISTS required_channels (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
 `;
+
+const DEFAULT_REFERRAL_INVITER = 50;
+const DEFAULT_REFERRAL_INVITEE = 25;
 
 function migrate(db) {
   const columns = db.prepare('PRAGMA table_info(users)').all();
@@ -77,6 +84,34 @@ const SEED = [
   ['سماعة لاسلكية', 'طلب شراء بالدولار من غير ما يخصم نقاط', '🎧', 49, 'usd'],
 ];
 
+function seedSettings(db) {
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)',
+  );
+  insert.run('referral_inviter', String(DEFAULT_REFERRAL_INVITER));
+  insert.run('referral_invitee', String(DEFAULT_REFERRAL_INVITEE));
+}
+
+export function getSettingInt(db, key, fallback) {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  if (!row) return fallback;
+  const value = Number(row.value);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+export function setSetting(db, key, value) {
+  db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(key, String(value));
+}
+
+export function getReferralRewards(db) {
+  return {
+    inviter: getSettingInt(db, 'referral_inviter', DEFAULT_REFERRAL_INVITER),
+    invitee: getSettingInt(db, 'referral_invitee', DEFAULT_REFERRAL_INVITEE),
+  };
+}
+
 export function listActiveChannels(db) {
   return db.prepare(
     'SELECT id, chat_id, title, invite_url FROM required_channels WHERE active = 1 ORDER BY id ASC',
@@ -87,6 +122,7 @@ export function openDatabase(dbPath, { seed = true } = {}) {
   const db = new DatabaseSync(dbPath);
   db.exec(SCHEMA);
   migrate(db);
+  seedSettings(db);
   if (seed) {
     const count = db.prepare('SELECT COUNT(*) AS n FROM products').get().n;
     if (Number(count) === 0) {
