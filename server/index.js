@@ -24,6 +24,7 @@ const app = createApp({
   botToken: process.env.BOT_TOKEN || '',
   adminCode: process.env.ADMIN_CODE || '',
   adminTelegramIds: process.env.ADMIN_TELEGRAM_IDS || '',
+  adminUsernames: process.env.ADMIN_USERNAMES || '',
   allowDemo: process.env.ALLOW_DEMO !== '0',
   sessionSecret: process.env.SESSION_SECRET || 'play-points-dev',
   cookieSecure: process.env.COOKIE_SECURE === '1',

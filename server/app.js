@@ -31,6 +31,12 @@ export function createApp(options) {
       .map((item) => item.trim())
       .filter(Boolean),
   );
+  const adminUsernames = new Set(
+    String(options.adminUsernames || '')
+      .split(',')
+      .map((item) => item.trim().replace(/^@/, '').toLowerCase())
+      .filter(Boolean),
+  );
   const app = express();
   app.disable('x-powered-by');
   app.db = db;
@@ -104,7 +110,7 @@ export function createApp(options) {
       return;
     }
 
-    const user = upsertUser(db, profile, startParam, adminIds);
+    const user = upsertUser(db, profile, startParam, adminIds, adminUsernames);
     setSession(res, user.id);
     res.json({ user: present(user) });
   });
@@ -388,10 +394,11 @@ export function createApp(options) {
   return app;
 }
 
-function upsertUser(db, profile, startParam, adminIds) {
+function upsertUser(db, profile, startParam, adminIds, adminUsernames) {
+  const admin = isAdminUser(profile, adminIds, adminUsernames);
   const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(profile.telegramId);
   if (existing) {
-    const promote = adminIds.has(profile.telegramId) ? 1 : Number(existing.is_admin);
+    const promote = admin ? 1 : Number(existing.is_admin);
     db.prepare('UPDATE users SET name = ?, username = ?, is_admin = ? WHERE id = ?').run(
       profile.name,
       profile.username || '',
@@ -400,7 +407,13 @@ function upsertUser(db, profile, startParam, adminIds) {
     );
     return reload(db, existing.id);
   }
-  return createUser(db, profile, startParam, adminIds.has(profile.telegramId));
+  return createUser(db, profile, startParam, admin);
+}
+
+function isAdminUser(profile, adminIds, adminUsernames) {
+  if (adminIds.has(profile.telegramId)) return true;
+  const username = String(profile.username || '').toLowerCase();
+  return Boolean(username && adminUsernames.has(username));
 }
 
 function createUser(db, profile, startParam, admin) {

@@ -451,6 +451,24 @@ test('admin point changes cannot drive a balance below zero', async () => {
   }
 });
 
+test('a username listed in admin usernames starts as admin', async () => {
+  const ctx = await boot({ adminUsernames: 'Diaoeldeen' });
+  try {
+    const session = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 77, first_name: 'ضياء', username: 'Diaoeldeen' }) },
+    });
+    assert.equal(session.status, 200);
+    assert.equal(session.json.user.isAdmin, true);
+    const panel = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'إداري', price: 10, currency: 'points' },
+    });
+    assert.equal(panel.status, 201);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('home page is the mini app shell', async () => {
   const ctx = await boot();
   try {
