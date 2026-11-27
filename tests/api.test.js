@@ -1,0 +1,481 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { once } from 'node:events';
+import { createApp } from '../server/app.js';
+
+const TOKEN = '123456:TESTTOKEN';
+
+function makeInitData(user, extra = {}, token = TOKEN) {
+  const params = {
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    user: JSON.stringify(user),
+    ...extra,
+  };
+  const dataCheckString = Object.keys(params)
+    .sort()
+    .map((key) => `${key}=${params[key]}`)
+    .join('\n');
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(token).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+  return new URLSearchParams({ ...params, hash }).toString();
+}
+
+async function boot(extra = {}) {
+  const app = createApp({
+    dbPath: ':memory:',
+    botToken: TOKEN,
+    adminCode: 'admin-test',
+    allowDemo: true,
+    sessionSecret: 'test-secret',
+    seed: false,
+    ...extra,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    app,
+    port: server.address().port,
+    close() {
+      server.close();
+      app.db.close();
+    },
+  };
+}
+
+async function api(port, method, path, { body, cookie } = {}) {
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(cookie ? { cookie } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  const setCookie = response.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0];
+  return { status: response.status, json, cookie: cookiePair };
+}
+
+async function demo(port, startParam) {
+  return api(port, 'POST', '/api/session', { body: { demo: true, startParam } });
+}
+
+test('demo session opens one welcome balance and does not grant it twice', async () => {
+  const ctx = await boot();
+  try {
+    const first = await demo(ctx.port);
+    assert.equal(first.status, 200);
+    assert.equal(first.json.user.name, 'ضيا');
+    assert.equal(first.json.user.points, 100);
+    assert.equal(first.json.user.isAdmin, false);
+    const second = await api(ctx.port, 'POST', '/api/session', {
+      body: { demo: true },
+      cookie: first.cookie,
+    });
+    assert.equal(second.json.user.points, 100);
+    assert.equal(second.json.user.id, first.json.user.id);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('telegram initData creates the named user and a bad hash is rejected', async () => {
+  const ctx = await boot();
+  try {
+    const good = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 42, first_name: 'منى', username: 'mona' }) },
+    });
+    assert.equal(good.status, 200);
+    assert.equal(good.json.user.name, 'منى');
+    assert.equal(good.json.user.points, 100);
+
+    const bad = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 7, first_name: 'مزيف' }, {}, '999:OTHER') },
+    });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.json.error, 'invalid_init_data');
+
+    const missing = await api(ctx.port, 'GET', '/api/me');
+    assert.equal(missing.status, 401);
+    assert.equal(missing.json.error, 'unauthorized');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('demo is refused when the preview switch is off', async () => {
+  const ctx = await boot({ allowDemo: false });
+  try {
+    const result = await demo(ctx.port);
+    assert.equal(result.status, 401);
+    assert.equal(result.json.error, 'demo_disabled');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('a referral pays both people once and ignores self and repeat joins', async () => {
+  const ctx = await boot();
+  try {
+    const inviter = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 1, first_name: 'أمير' }) },
+    });
+    const code = inviter.json.user.referralCode;
+
+    const self = await api(ctx.port, 'POST', '/api/session', {
+      body: {
+        initData: makeInitData({ id: 1, first_name: 'أمير' }, { start_param: `ref_${code}` }),
+      },
+    });
+    assert.equal(self.json.user.points, 100);
+
+    const friend = await api(ctx.port, 'POST', '/api/session', {
+      body: {
+        initData: makeInitData({ id: 2, first_name: 'ليلى' }, { start_param: `ref_${code}` }),
+      },
+    });
+    assert.equal(friend.json.user.points, 125);
+
+    const inviterAfter = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
+    assert.equal(inviterAfter.json.user.points, 150);
+
+    const again = await api(ctx.port, 'POST', '/api/session', {
+      body: {
+        initData: makeInitData({ id: 2, first_name: 'ليلى' }, { start_param: `ref_${code}` }),
+      },
+    });
+    assert.equal(again.json.user.points, 125);
+    const inviterFinal = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
+    assert.equal(inviterFinal.json.user.points, 150);
+
+    const unknown = await api(ctx.port, 'POST', '/api/session', {
+      body: {
+        initData: makeInitData({ id: 3, first_name: 'سامي' }, { start_param: 'ref_NOPE00' }),
+      },
+    });
+    assert.equal(unknown.json.user.points, 100);
+
+    const list = await api(ctx.port, 'GET', '/api/referrals', { cookie: inviter.cookie });
+    assert.equal(list.json.invited.length, 1);
+    assert.equal(list.json.invited[0].name, 'ليلى');
+    assert.match(list.json.link, /startapp=ref_/);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('leaderboard ranks by points and still reports a user outside the page', async () => {
+  const ctx = await boot();
+  try {
+    const low = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 10, first_name: 'نادر' }) },
+    });
+    await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 11, first_name: 'هدى' }) },
+    });
+    const board = await api(ctx.port, 'GET', '/api/leaderboard', { cookie: low.cookie });
+    assert.equal(board.status, 200);
+    assert.ok(board.json.leaders.length >= 2);
+    assert.equal(board.json.me.rank, 1);
+    const points = board.json.leaders.map((row) => row.points);
+    const sorted = [...points].sort((a, b) => b - a);
+    assert.deepEqual(points, sorted);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('daily check-in adds 15 once per UTC day', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    const first = await api(ctx.port, 'POST', '/api/checkin', { cookie: session.cookie });
+    assert.equal(first.status, 200);
+    assert.equal(first.json.user.points, 115);
+    assert.equal(first.json.granted, 15);
+    const second = await api(ctx.port, 'POST', '/api/checkin', { cookie: session.cookie });
+    assert.equal(second.status, 200);
+    assert.equal(second.json.already, true);
+    assert.equal(second.json.user.points, 115);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('only an admin can create a product and bad prices are rejected', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    const denied = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'هدية', price: 10, currency: 'points' },
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.json.error, 'forbidden');
+
+    const wrong = await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'nope' },
+    });
+    assert.equal(wrong.status, 403);
+
+    const unlocked = await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    assert.equal(unlocked.json.user.isAdmin, true);
+
+    const fraction = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'مكسور', price: 10.5, currency: 'points' },
+    });
+    assert.equal(fraction.status, 400);
+    assert.equal(fraction.json.error, 'invalid_product');
+
+    const zero = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'صفر', price: 0, currency: 'usd' },
+    });
+    assert.equal(zero.status, 400);
+
+    const created = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'بطاقة لعب', description: 'فورية', emoji: '🎮', price: 80, currency: 'points' },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.product.currency, 'points');
+    assert.equal(created.json.product.price, 80);
+
+    const dollar = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'قسيمة', price: 5, currency: 'usd' },
+    });
+    assert.equal(dollar.status, 201);
+
+    const list = await api(ctx.port, 'GET', '/api/products', { cookie: session.cookie });
+    assert.equal(list.json.products.length, 2);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('points purchase deducts once and a short balance is left untouched', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const cheap = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'ملصق', price: 40, currency: 'points' },
+    });
+    const bought = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: cheap.json.product.id },
+    });
+    assert.equal(bought.status, 201);
+    assert.equal(bought.json.order.status, 'fulfilled');
+    assert.equal(bought.json.user.points, 60);
+
+    const rich = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'جهاز', price: 10000, currency: 'points' },
+    });
+    const broke = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: rich.json.product.id },
+    });
+    assert.equal(broke.status, 400);
+    assert.equal(broke.json.error, 'insufficient_points');
+    const me = await api(ctx.port, 'GET', '/api/me', { cookie: session.cookie });
+    assert.equal(me.json.user.points, 60);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('a dollar product opens a pending request and does not spend points', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const item = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'سماعة', price: 49.5, currency: 'usd' },
+    });
+    const order = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: item.json.product.id },
+    });
+    assert.equal(order.status, 201);
+    assert.equal(order.json.order.status, 'pending');
+    assert.equal(order.json.order.currency, 'usd');
+    assert.equal(order.json.user.points, 100);
+
+    const done = await api(ctx.port, 'POST', `/api/admin/orders/${order.json.order.id}`, {
+      cookie: session.cookie,
+      body: { status: 'fulfilled' },
+    });
+    assert.equal(done.status, 200);
+    assert.equal(done.json.order.status, 'fulfilled');
+    const mine = await api(ctx.port, 'GET', '/api/orders', { cookie: session.cookie });
+    assert.equal(mine.json.orders[0].status, 'fulfilled');
+    assert.equal(mine.json.orders[0].productName, 'سماعة');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('hiding a product removes it from the store and blocks new orders', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const item = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: { name: 'مؤقت', price: 10, currency: 'points' },
+    });
+    const removed = await api(ctx.port, 'DELETE', `/api/products/${item.json.product.id}`, {
+      cookie: session.cookie,
+    });
+    assert.equal(removed.status, 200);
+    const list = await api(ctx.port, 'GET', '/api/products', { cookie: session.cookie });
+    assert.equal(list.json.products.length, 0);
+    const order = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: item.json.product.id },
+    });
+    assert.equal(order.status, 404);
+    assert.equal(order.json.error, 'not_found');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('support tickets stay private and an admin reply is visible to the owner', async () => {
+  const ctx = await boot();
+  try {
+    const owner = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 21, first_name: 'صاحب' }) },
+    });
+    const other = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 22, first_name: 'آخر' }) },
+    });
+    const empty = await api(ctx.port, 'POST', '/api/tickets', {
+      cookie: owner.cookie,
+      body: { subject: '   ', message: '' },
+    });
+    assert.equal(empty.status, 400);
+    assert.equal(empty.json.error, 'invalid_ticket');
+
+    const ticket = await api(ctx.port, 'POST', '/api/tickets', {
+      cookie: owner.cookie,
+      body: { subject: 'الطلب ما وصل', message: 'اشتريت بطاقة وما وصلتش' },
+    });
+    assert.equal(ticket.status, 201);
+    assert.equal(ticket.json.ticket.status, 'open');
+
+    const hidden = await api(ctx.port, 'GET', '/api/tickets', { cookie: other.cookie });
+    assert.equal(hidden.json.tickets.length, 0);
+
+    const forbidden = await api(ctx.port, 'POST', `/api/tickets/${ticket.json.ticket.id}/reply`, {
+      cookie: other.cookie,
+      body: { reply: 'لا', status: 'closed' },
+    });
+    assert.equal(forbidden.status, 403);
+
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: other.cookie,
+      body: { code: 'admin-test' },
+    });
+    const reply = await api(ctx.port, 'POST', `/api/tickets/${ticket.json.ticket.id}/reply`, {
+      cookie: other.cookie,
+      body: { reply: 'هتوصلك خلال ساعة', status: 'answered' },
+    });
+    assert.equal(reply.status, 200);
+
+    const mine = await api(ctx.port, 'GET', '/api/tickets', { cookie: owner.cookie });
+    assert.equal(mine.json.tickets.length, 1);
+    assert.equal(mine.json.tickets[0].reply, 'هتوصلك خلال ساعة');
+    assert.equal(mine.json.tickets[0].status, 'answered');
+  } finally {
+    ctx.close();
+  }
+});
+
+test('admin point changes cannot drive a balance below zero', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    const denied = await api(ctx.port, 'POST', '/api/admin/points', {
+      cookie: session.cookie,
+      body: { userId: session.json.user.id, delta: 20 },
+    });
+    assert.equal(denied.status, 403);
+
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const added = await api(ctx.port, 'POST', '/api/admin/points', {
+      cookie: session.cookie,
+      body: { userId: session.json.user.id, delta: 25 },
+    });
+    assert.equal(added.json.user.points, 125);
+    const wiped = await api(ctx.port, 'POST', '/api/admin/points', {
+      cookie: session.cookie,
+      body: { userId: session.json.user.id, delta: -9999 },
+    });
+    assert.equal(wiped.status, 400);
+    assert.equal(wiped.json.error, 'invalid_points');
+    const me = await api(ctx.port, 'GET', '/api/me', { cookie: session.cookie });
+    assert.equal(me.json.user.points, 125);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('home page is the mini app shell', async () => {
+  const ctx = await boot();
+  try {
+    const response = await fetch(`http://127.0.0.1:${ctx.port}/`);
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(html, /بلاي بوينتس/);
+    assert.match(html, /telegram-web-app\.js/);
+    assert.match(html, /Daemon Omega/);
+    assert.match(html, /dir="rtl"/);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('an empty store is seeded with points and dollar products', async () => {
+  const ctx = await boot({ seed: true });
+  try {
+    const session = await demo(ctx.port);
+    const list = await api(ctx.port, 'GET', '/api/products', { cookie: session.cookie });
+    const currencies = list.json.products.map((item) => item.currency).sort();
+    assert.ok(list.json.products.length >= 4);
+    assert.ok(currencies.includes('points'));
+    assert.ok(currencies.includes('usd'));
+  } finally {
+    ctx.close();
+  }
+});

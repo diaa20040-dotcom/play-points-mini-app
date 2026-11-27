@@ -1,0 +1,520 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import crypto from 'node:crypto';
+import { openDatabase, todayStamp } from './db.js';
+import {
+  codeFor,
+  cookieHeader,
+  normalizeCode,
+  parseInitData,
+  readSession,
+  safeEqual,
+  signSession,
+  validateInitData,
+} from './auth.js';
+
+const WELCOME = 100;
+const INVITER_BONUS = 50;
+const INVITEE_BONUS = 25;
+const CHECKIN = 15;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export function createApp(options) {
+  const db = openDatabase(options.dbPath, { seed: options.seed !== false });
+  const secret = options.sessionSecret || 'dev-secret';
+  const adminCode = options.adminCode || '';
+  const adminIds = new Set(
+    String(options.adminTelegramIds || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
+  const app = express();
+  app.disable('x-powered-by');
+  app.db = db;
+  app.locals.botUsername = options.botUsername || '';
+  app.use(express.json({ limit: '64kb' }));
+
+  function currentUser(req) {
+    const id = readSession(req.headers.cookie, secret);
+    if (!id) return null;
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
+  }
+
+  function setSession(res, userId) {
+    res.setHeader('Set-Cookie', cookieHeader(signSession(userId, secret), Boolean(options.cookieSecure)));
+  }
+
+  function present(row) {
+    const next = tierOf(row.points);
+    return {
+      id: Number(row.id),
+      name: row.name,
+      username: row.username || '',
+      points: Number(row.points),
+      referralCode: row.referral_code,
+      isAdmin: Number(row.is_admin) === 1,
+      tier: next,
+      checkinAvailable: row.last_checkin !== todayStamp(),
+    };
+  }
+
+  function requireUser(req, res) {
+    const user = currentUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'unauthorized', message: 'سجل دخولك من التطبيق' });
+      return null;
+    }
+    return user;
+  }
+
+  function requireAdmin(req, res) {
+    const user = requireUser(req, res);
+    if (!user) return null;
+    if (Number(user.is_admin) !== 1) {
+      res.status(403).json({ error: 'forbidden', message: 'الصفحة دي للأدمن' });
+      return null;
+    }
+    return user;
+  }
+
+  app.post('/api/session', (req, res) => {
+    const body = req.body || {};
+    const initData = typeof body.initData === 'string' ? body.initData : '';
+    let profile = null;
+    let startParam = body.startParam || '';
+
+    if (initData) {
+      if (!validateInitData(initData, options.botToken || '')) {
+        res.status(401).json({ error: 'invalid_init_data', message: 'جلسة تيليجرام غير موثوقة' });
+        return;
+      }
+      profile = parseInitData(initData);
+      startParam = profile.startParam || startParam;
+    } else if (body.demo === true) {
+      if (!options.allowDemo) {
+        res.status(401).json({ error: 'demo_disabled', message: 'التجربة متاحة جوه تيليجرام بس' });
+        return;
+      }
+      profile = { telegramId: 'demo', name: 'ضيا', username: 'demo' };
+    } else {
+      res.status(401).json({ error: 'unauthorized', message: 'افتح التطبيق من تيليجرام' });
+      return;
+    }
+
+    const user = upsertUser(db, profile, startParam, adminIds);
+    setSession(res, user.id);
+    res.json({ user: present(user) });
+  });
+
+  app.get('/api/me', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    res.json({ user: present(user), activity: activityOf(db, user.id) });
+  });
+
+  app.get('/api/config', (_req, res) => {
+    res.json({
+      botUsername: app.locals.botUsername || '',
+      allowDemo: Boolean(options.allowDemo),
+    });
+  });
+
+  app.post('/api/checkin', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const today = todayStamp();
+    if (user.last_checkin === today) {
+      res.json({ already: true, granted: 0, user: present(user) });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare('UPDATE users SET points = points + ?, last_checkin = ? WHERE id = ?').run(CHECKIN, today, user.id);
+    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(user.id, CHECKIN, 'checkin', now);
+    res.json({ already: false, granted: CHECKIN, user: present(reload(db, user.id)) });
+  });
+
+  app.get('/api/leaderboard', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const rows = db.prepare(
+      'SELECT id, name, points FROM users ORDER BY points DESC, id ASC LIMIT 20',
+    ).all();
+    res.json({
+      leaders: rows.map((row) => ({
+        id: Number(row.id),
+        name: row.name,
+        points: Number(row.points),
+        rank: rankOf(db, row.points, row.id),
+        mine: Number(row.id) === Number(user.id),
+      })),
+      me: {
+        id: Number(user.id),
+        name: user.name,
+        points: Number(user.points),
+        rank: rankOf(db, user.points, user.id),
+      },
+    });
+  });
+
+  app.get('/api/referrals', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const invited = db.prepare(
+      'SELECT name, created_at FROM users WHERE referred_by = ? ORDER BY id ASC',
+    ).all(user.id);
+    const username = app.locals.botUsername || 'bot';
+    res.json({
+      code: user.referral_code,
+      link: `https://t.me/${username}?startapp=ref_${user.referral_code}`,
+      reward: { inviter: INVITER_BONUS, invitee: INVITEE_BONUS },
+      invited: invited.map((row) => ({ name: row.name, createdAt: row.created_at })),
+    });
+  });
+
+  app.get('/api/products', (req, res) => {
+    if (!requireUser(req, res)) return;
+    const rows = db.prepare(
+      'SELECT * FROM products WHERE active = 1 ORDER BY id ASC',
+    ).all();
+    res.json({ products: rows.map(presentProduct) });
+  });
+
+  app.post('/api/products', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const parsed = parseProduct(req.body || {});
+    if (!parsed) {
+      res.status(400).json({ error: 'invalid_product', message: 'راجع الاسم والسعر ونوعه' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      `INSERT INTO products (name, description, emoji, price, currency, active, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`,
+    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, now);
+    const row = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ product: presentProduct(row) });
+  });
+
+  app.patch('/api/products/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const existing = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(Number(req.params.id));
+    if (!existing) {
+      res.status(404).json({ error: 'not_found', message: 'المنتج مش موجود' });
+      return;
+    }
+    const parsed = parseProduct({ ...presentProduct(existing), ...req.body, price: req.body?.price ?? existing.price, currency: req.body?.currency ?? existing.currency, name: req.body?.name ?? existing.name });
+    if (!parsed) {
+      res.status(400).json({ error: 'invalid_product', message: 'راجع الاسم والسعر ونوعه' });
+      return;
+    }
+    db.prepare(
+      'UPDATE products SET name = ?, description = ?, emoji = ?, price = ?, currency = ? WHERE id = ?',
+    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, existing.id);
+    res.json({ product: presentProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(existing.id)) });
+  });
+
+  app.delete('/api/products/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const info = db.prepare('UPDATE products SET active = 0 WHERE id = ? AND active = 1').run(Number(req.params.id));
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'المنتج مش موجود' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/orders', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const product = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(Number(req.body?.productId));
+    if (!product) {
+      res.status(404).json({ error: 'not_found', message: 'المنتج مش موجود' });
+      return;
+    }
+    const now = new Date().toISOString();
+    if (product.currency === 'points') {
+      const price = Number(product.price);
+      const spent = db.prepare(
+        'UPDATE users SET points = points - ? WHERE id = ? AND points >= ?',
+      ).run(price, user.id, price);
+      if (Number(spent.changes) !== 1) {
+        res.status(400).json({ error: 'insufficient_points', message: 'نقاطك لا تكفي' });
+        return;
+      }
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(user.id, -price, 'redeem', now);
+      const order = insertOrder(db, user.id, product, 'fulfilled', now);
+      res.status(201).json({ order, user: present(reload(db, user.id)) });
+      return;
+    }
+    const order = insertOrder(db, user.id, product, 'pending', now);
+    res.status(201).json({ order, user: present(reload(db, user.id)) });
+  });
+
+  app.get('/api/orders', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(user.id);
+    res.json({ orders: rows.map(presentOrder) });
+  });
+
+  app.get('/api/admin/orders', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rows = db.prepare(
+      `SELECT orders.*, users.name AS user_name
+       FROM orders JOIN users ON users.id = orders.user_id
+       ORDER BY orders.id DESC LIMIT 50`,
+    ).all();
+    res.json({
+      orders: rows.map((row) => ({ ...presentOrder(row), userName: row.user_name })),
+    });
+  });
+
+  app.post('/api/admin/orders/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const status = req.body?.status;
+    if (status !== 'fulfilled' && status !== 'rejected' && status !== 'pending') {
+      res.status(400).json({ error: 'invalid_points', message: 'حالة الطلب غير معروفة' });
+      return;
+    }
+    const info = db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(status, Number(req.params.id));
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'الطلب مش موجود' });
+      return;
+    }
+    const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(req.params.id));
+    res.json({ order: presentOrder(row) });
+  });
+
+  app.post('/api/tickets', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const subject = String(req.body?.subject || '').trim();
+    const message = String(req.body?.message || '').trim();
+    if (!subject || !message || subject.length > 80 || message.length > 1000) {
+      res.status(400).json({ error: 'invalid_ticket', message: 'اكتب عنوان ورسالة واضحة' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      'INSERT INTO tickets (user_id, subject, message, status, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(user.id, subject, message, 'open', now);
+    const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ ticket: presentTicket(row) });
+  });
+
+  app.get('/api/tickets', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const rows = db.prepare('SELECT * FROM tickets WHERE user_id = ? ORDER BY id DESC').all(user.id);
+    res.json({ tickets: rows.map(presentTicket) });
+  });
+
+  app.get('/api/admin/tickets', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rows = db.prepare(
+      `SELECT tickets.*, users.name AS user_name
+       FROM tickets JOIN users ON users.id = tickets.user_id
+       ORDER BY tickets.id DESC LIMIT 50`,
+    ).all();
+    res.json({
+      tickets: rows.map((row) => ({ ...presentTicket(row), userName: row.user_name })),
+    });
+  });
+
+  app.post('/api/tickets/:id/reply', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const reply = String(req.body?.reply || '').trim();
+    const status = req.body?.status || 'answered';
+    if (!reply || reply.length > 1000 || !['open', 'answered', 'closed'].includes(status)) {
+      res.status(400).json({ error: 'invalid_ticket', message: 'اكتب الرد' });
+      return;
+    }
+    const info = db.prepare('UPDATE tickets SET reply = ?, status = ? WHERE id = ?').run(reply, status, Number(req.params.id));
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'التذكرة مش موجودة' });
+      return;
+    }
+    const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(Number(req.params.id));
+    res.json({ ticket: presentTicket(row) });
+  });
+
+  app.post('/api/admin/unlock', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const code = String(req.body?.code || '');
+    if (!adminCode || !safeEqual(code, adminCode)) {
+      res.status(403).json({ error: 'forbidden', message: 'رمز الأدمن غير صحيح' });
+      return;
+    }
+    db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(user.id);
+    res.json({ user: present(reload(db, user.id)) });
+  });
+
+  app.post('/api/admin/points', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const userId = Number(req.body?.userId);
+    const delta = Number(req.body?.delta);
+    if (!Number.isInteger(userId) || !Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100000) {
+      res.status(400).json({ error: 'invalid_points', message: 'القيمة غير مقبولة' });
+      return;
+    }
+    const info = db.prepare(
+      'UPDATE users SET points = points + ? WHERE id = ? AND points + ? >= 0',
+    ).run(delta, userId, delta);
+    if (Number(info.changes) !== 1) {
+      res.status(400).json({ error: 'invalid_points', message: 'الرصيد ما ينفعش يبقى أقل من صفر' });
+      return;
+    }
+    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(
+      userId,
+      delta,
+      'adjust',
+      new Date().toISOString(),
+    );
+    res.json({ user: present(reload(db, userId)) });
+  });
+
+  app.use(express.static(path.join(__dirname, '../public'), {
+    etag: false,
+    maxAge: 0,
+    setHeaders(res) {
+      res.setHeader('Cache-Control', 'no-store');
+    },
+  }));
+
+  return app;
+}
+
+function upsertUser(db, profile, startParam, adminIds) {
+  const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(profile.telegramId);
+  if (existing) {
+    const promote = adminIds.has(profile.telegramId) ? 1 : Number(existing.is_admin);
+    db.prepare('UPDATE users SET name = ?, username = ?, is_admin = ? WHERE id = ?').run(
+      profile.name,
+      profile.username || '',
+      promote,
+      existing.id,
+    );
+    return reload(db, existing.id);
+  }
+  return createUser(db, profile, startParam, adminIds.has(profile.telegramId));
+}
+
+function createUser(db, profile, startParam, admin) {
+  const now = new Date().toISOString();
+  const referral = uniqueCode(db, profile.telegramId);
+  const info = db.prepare(
+    `INSERT INTO users (telegram_id, name, username, points, referral_code, is_admin, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(profile.telegramId, profile.name, profile.username || '', WELCOME, referral, admin ? 1 : 0, now);
+  const id = Number(info.lastInsertRowid);
+  db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, WELCOME, 'welcome', now);
+
+  const ref = normalizeCode(startParam);
+  if (ref && ref !== referral) {
+    const inviter = db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref);
+    if (inviter && Number(inviter.id) !== id) {
+      db.prepare('UPDATE users SET referred_by = ?, points = points + ? WHERE id = ?').run(inviter.id, INVITEE_BONUS, id);
+      db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(INVITER_BONUS, inviter.id);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, INVITEE_BONUS, 'invitee', now);
+      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(inviter.id, INVITER_BONUS, 'inviter', now);
+    }
+  }
+  return reload(db, id);
+}
+
+function uniqueCode(db, telegramId) {
+  for (let n = 0; n < 6; n += 1) {
+    const code = n === 0 ? codeFor(telegramId) : codeFor(`${telegramId}:${n}`);
+    const hit = db.prepare('SELECT id FROM users WHERE referral_code = ?').get(code);
+    if (!hit) return code;
+  }
+  return crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+
+function reload(db, id) {
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+}
+
+function rankOf(db, points, id) {
+  const row = db.prepare(
+    'SELECT COUNT(*) AS n FROM users WHERE points > ? OR (points = ? AND id < ?)',
+  ).get(points, points, id);
+  return Number(row.n) + 1;
+}
+
+function tierOf(points) {
+  const value = Number(points);
+  if (value >= 5000) return { key: 'platinum', name: 'بلاتيني', floor: 5000, next: null };
+  if (value >= 2000) return { key: 'gold', name: 'ذهبي', floor: 2000, next: 5000 };
+  if (value >= 500) return { key: 'silver', name: 'فضي', floor: 500, next: 2000 };
+  return { key: 'bronze', name: 'برونزي', floor: 0, next: 500 };
+}
+
+function activityOf(db, userId) {
+  return db.prepare(
+    'SELECT delta, reason, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 6',
+  ).all(userId).map((row) => ({
+    delta: Number(row.delta),
+    reason: row.reason,
+    createdAt: row.created_at,
+  }));
+}
+
+function presentProduct(row) {
+  return {
+    id: Number(row.id),
+    name: row.name,
+    description: row.description || '',
+    emoji: row.emoji || '🎁',
+    price: Number(row.price),
+    currency: row.currency,
+  };
+}
+
+function presentOrder(row) {
+  return {
+    id: Number(row.id),
+    productId: Number(row.product_id),
+    productName: row.product_name,
+    price: Number(row.price),
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.created_at,
+  };
+}
+
+function presentTicket(row) {
+  return {
+    id: Number(row.id),
+    subject: row.subject,
+    message: row.message,
+    reply: row.reply || '',
+    status: row.status,
+    createdAt: row.created_at,
+  };
+}
+
+function insertOrder(db, userId, product, status, now) {
+  const info = db.prepare(
+    `INSERT INTO orders (user_id, product_id, product_name, price, currency, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(userId, product.id, product.name, product.price, product.currency, status, now);
+  return presentOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.lastInsertRowid)));
+}
+
+function parseProduct(body) {
+  const name = String(body.name || '').trim();
+  const description = String(body.description || '').trim().slice(0, 280);
+  const emoji = String(body.emoji || '🎁').trim().slice(0, 8) || '🎁';
+  const currency = body.currency === 'usd' ? 'usd' : body.currency === 'points' ? 'points' : '';
+  const price = Number(body.price);
+  if (!name || name.length > 80 || !currency) return null;
+  if (!Number.isFinite(price) || price <= 0 || price > 1000000) return null;
+  if (currency === 'points' && !Number.isInteger(price)) return null;
+  const rounded = currency === 'usd' ? Math.round(price * 100) / 100 : price;
+  return { name, description, emoji, currency, price: rounded };
+}
