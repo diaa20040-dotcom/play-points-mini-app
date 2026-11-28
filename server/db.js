@@ -92,6 +92,16 @@ function migrate(db) {
   if (!names.has('loan_balance')) {
     db.exec('ALTER TABLE users ADD COLUMN loan_balance INTEGER NOT NULL DEFAULT 0');
   }
+  const productCols = db.prepare('PRAGMA table_info(products)').all();
+  const productNames = new Set(productCols.map((column) => column.name));
+  if (!productNames.has('order_prompt')) {
+    db.exec("ALTER TABLE products ADD COLUMN order_prompt TEXT NOT NULL DEFAULT ''");
+  }
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all();
+  const orderNames = new Set(orderCols.map((column) => column.name));
+  if (!orderNames.has('buyer_message')) {
+    db.exec("ALTER TABLE orders ADD COLUMN buyer_message TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 const SEED = [

@@ -19,6 +19,7 @@ const state = {
   checkinPoints: 15,
   tasks: [],
   adminTasks: [],
+  buyModal: null,
 };
 
 const view = document.querySelector('#view');
@@ -194,6 +195,7 @@ function store() {
       <div class="meta">
         <strong>${esc(order.productName)}</strong>
         <em>${esc(statusLabel(order.status))} · ${esc(priceText(order))}</em>
+        ${order.buyerMessage ? `<p class="buyer-note muted">${esc(order.buyerMessage)}</p>` : ''}
       </div>
     </div>`).join('');
   return `
@@ -201,7 +203,27 @@ function store() {
     <div class="stack">${cards}</div>
     <div class="section-title"><h2>${esc(t('store.myOrders'))}</h2></div>
     <div class="stack">${orders || `<p class="empty">${esc(t('empty.orders'))}</p>`}</div>
+    ${buyModalMarkup()}
   `;
+}
+
+function buyModalMarkup() {
+  const product = state.buyModal;
+  if (!product) return '';
+  return `
+    <div class="buy-modal" id="buy-modal" role="dialog">
+      <form class="panel buy-sheet" id="buy-form">
+        <h2 style="margin-top:0">${esc(product.name)}</h2>
+        <p class="hint">${esc(product.orderPrompt || t('store.buyerDefault'))}</p>
+        <label>${esc(t('store.yourDetails'))}
+          <textarea name="buyerMessage" required maxlength="500" placeholder="${esc(t('store.buyerPh'))}"></textarea>
+        </label>
+        <div class="row-actions">
+          <button class="ghost" type="button" data-close-buy>${esc(t('store.cancelBuy'))}</button>
+          <button class="btn" type="submit">${esc(t('store.confirmBuy'))}</button>
+        </div>
+      </form>
+    </div>`;
 }
 
 function productCard(product) {
@@ -330,13 +352,14 @@ function adminScreen() {
       <label>${esc(t('admin.reply'))}<textarea name="reply" required>${esc(ticket.reply || '')}</textarea></label>
       <button class="btn" type="submit">${esc(t('admin.sendReply'))}</button>
     </form>`).join('');
-  const orders = state.adminOrders.filter((order) => order.status === 'pending').map((order) => `
+  const orders = state.adminOrders.filter((order) => order.status === 'pending' || order.buyerMessage).map((order) => `
     <div class="ticket">
       <div class="meta">
         <strong>${esc(order.userName)} · ${esc(order.productName)}</strong>
-        <em>${esc(priceText(order))}</em>
+        <em>${esc(statusLabel(order.status))} · ${esc(priceText(order))}</em>
+        ${order.buyerMessage ? `<p class="buyer-note">${esc(order.buyerMessage)}</p>` : ''}
       </div>
-      <button class="btn" type="button" data-fulfill="${order.id}">${esc(t('admin.fulfill'))}</button>
+      ${order.status === 'pending' ? `<button class="btn" type="button" data-fulfill="${order.id}">${esc(t('admin.fulfill'))}</button>` : ''}
     </div>`).join('');
   const member = state.adminMember;
   const refs = state.adminReferrals;
@@ -424,6 +447,7 @@ function adminScreen() {
       <label>${esc(t('admin.desc'))}<input name="description" maxlength="280" value="${esc(editing?.description || '')}"></label>
       <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="${esc(editing?.emoji || '🎁')}"></label>
       <label>${esc(t('admin.price'))}<input name="price" type="number" min="0.01" step="0.01" required value="${editing?.price ?? ''}"></label>
+      <label>${esc(t('admin.orderPrompt'))}<textarea name="orderPrompt" maxlength="280" placeholder="${esc(t('admin.orderPromptPh'))}">${esc(editing?.orderPrompt || '')}</textarea></label>
       <div class="seg">
         <button class="ghost" type="button" data-currency="points">${esc(t('admin.byPoints'))}</button>
         <button class="ghost" type="button" data-currency="usd">${esc(t('admin.byUsd'))}</button>
@@ -486,7 +510,12 @@ function bind() {
     }
   });
   view.querySelectorAll('[data-buy]').forEach((button) => {
-    button.addEventListener('click', () => buy(Number(button.dataset.buy)));
+    button.addEventListener('click', () => startBuy(Number(button.dataset.buy)));
+  });
+  view.querySelector('#buy-form')?.addEventListener('submit', onBuySubmit);
+  view.querySelector('[data-close-buy]')?.addEventListener('click', () => {
+    state.buyModal = null;
+    render();
   });
   view.querySelector('[data-copy]')?.addEventListener('click', async () => {
     try {
@@ -571,11 +600,35 @@ function bind() {
   }
 }
 
-async function buy(productId) {
+function startBuy(productId) {
+  const product = state.products.find((item) => item.id === productId);
+  if (!product) return;
+  if (product.orderPrompt) {
+    state.buyModal = product;
+    if (state.tab !== 'store') state.tab = 'store';
+    render();
+    return;
+  }
+  submitBuy(productId, '');
+}
+
+async function onBuySubmit(event) {
+  event.preventDefault();
+  const product = state.buyModal;
+  if (!product) return;
+  const message = String(new FormData(event.currentTarget).get('buyerMessage') || '').trim();
+  await submitBuy(product.id, message);
+}
+
+async function submitBuy(productId, buyerMessage) {
   try {
-    const result = await call('/api/orders', { method: 'POST', body: { productId } });
+    const result = await call('/api/orders', {
+      method: 'POST',
+      body: { productId, buyerMessage },
+    });
     state.user = result.user;
-    note(result.order.currency === 'points' ? t('toast.boughtPoints') : t('toast.boughtUsd'));
+    state.buyModal = null;
+    note(result.order.buyerMessage ? t('toast.orderDetailsSent') : (result.order.currency === 'points' ? t('toast.boughtPoints') : t('toast.boughtUsd')));
     haptic('success');
     await refresh();
   } catch (error) {
@@ -624,6 +677,7 @@ async function onProduct(event) {
     emoji: data.emoji,
     price: Number(data.price),
     currency: state.currency,
+    orderPrompt: data.orderPrompt || '',
   };
   try {
     if (state.editing) {

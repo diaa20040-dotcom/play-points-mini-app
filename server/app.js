@@ -314,9 +314,9 @@ export function createApp(options) {
     }
     const now = new Date().toISOString();
     const info = db.prepare(
-      `INSERT INTO products (name, description, emoji, price, currency, active, created_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?)`,
-    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, now);
+      `INSERT INTO products (name, description, emoji, price, currency, order_prompt, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, parsed.orderPrompt, now);
     const row = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(info.lastInsertRowid));
     res.status(201).json({ product: presentProduct(row) });
   });
@@ -334,8 +334,8 @@ export function createApp(options) {
       return;
     }
     db.prepare(
-      'UPDATE products SET name = ?, description = ?, emoji = ?, price = ?, currency = ? WHERE id = ?',
-    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, existing.id);
+      'UPDATE products SET name = ?, description = ?, emoji = ?, price = ?, currency = ?, order_prompt = ? WHERE id = ?',
+    ).run(parsed.name, parsed.description, parsed.emoji, parsed.price, parsed.currency, parsed.orderPrompt, existing.id);
     res.json({ product: presentProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(existing.id)) });
   });
 
@@ -357,7 +357,14 @@ export function createApp(options) {
       res.status(404).json({ error: 'not_found', message: 'المنتج مش موجود' });
       return;
     }
+    const prompt = String(product.order_prompt || '').trim();
+    const buyerMessage = String(req.body?.buyerMessage || '').trim().slice(0, 500);
+    if (prompt && !buyerMessage) {
+      res.status(400).json({ error: 'missing_buyer_message', message: 'اكتب البيانات المطلوبة' });
+      return;
+    }
     const now = new Date().toISOString();
+    const needsReview = Boolean(prompt && buyerMessage);
     if (product.currency === 'points') {
       const price = Number(product.price);
       const row = reload(db, user.id);
@@ -374,11 +381,11 @@ export function createApp(options) {
         return;
       }
       db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(user.id, -price, 'redeem', now);
-      const order = insertOrder(db, user.id, product, 'fulfilled', now);
+      const order = insertOrder(db, user.id, product, needsReview ? 'pending' : 'fulfilled', now, buyerMessage);
       res.status(201).json({ order, user: present(reload(db, user.id)) });
       return;
     }
-    const order = insertOrder(db, user.id, product, 'pending', now);
+    const order = insertOrder(db, user.id, product, 'pending', now, buyerMessage);
     res.status(201).json({ order, user: present(reload(db, user.id)) });
   });
 
@@ -809,6 +816,7 @@ function presentProduct(row) {
     emoji: row.emoji || '🎁',
     price: Number(row.price),
     currency: row.currency,
+    orderPrompt: row.order_prompt || '',
   };
 }
 
@@ -820,6 +828,7 @@ function presentOrder(row) {
     price: Number(row.price),
     currency: row.currency,
     status: row.status,
+    buyerMessage: row.buyer_message || '',
     createdAt: row.created_at,
   };
 }
@@ -835,11 +844,11 @@ function presentTicket(row) {
   };
 }
 
-function insertOrder(db, userId, product, status, now) {
+function insertOrder(db, userId, product, status, now, buyerMessage = '') {
   const info = db.prepare(
-    `INSERT INTO orders (user_id, product_id, product_name, price, currency, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(userId, product.id, product.name, product.price, product.currency, status, now);
+    `INSERT INTO orders (user_id, product_id, product_name, price, currency, status, buyer_message, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(userId, product.id, product.name, product.price, product.currency, status, buyerMessage, now);
   return presentOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.lastInsertRowid)));
 }
 
@@ -931,5 +940,6 @@ function parseProduct(body) {
   if (!Number.isFinite(price) || price <= 0 || price > 1000000) return null;
   if (currency === 'points' && !Number.isInteger(price)) return null;
   const rounded = currency === 'usd' ? Math.round(price * 100) / 100 : price;
-  return { name, description, emoji, currency, price: rounded };
+  const orderPrompt = String(body.orderPrompt || body.order_prompt || '').trim().slice(0, 280);
+  return { name, description, emoji, currency, price: rounded, orderPrompt };
 }

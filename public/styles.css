@@ -166,6 +166,33 @@ button, input, textarea { font-family: inherit; }
   text-align: start;
 }
 
+.buy-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(3, 5, 12, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.buy-sheet textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.buyer-note {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(246, 196, 83, 0.12);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .admin-member {
   margin-top: 12px;
 }

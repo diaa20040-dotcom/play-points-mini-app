@@ -312,6 +312,46 @@ test('points purchase deducts once and a short balance is left untouched', async
   }
 });
 
+test('order prompt requires buyer message and leaves points purchase pending', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const item = await api(ctx.port, 'POST', '/api/products', {
+      cookie: session.cookie,
+      body: {
+        name: 'نجوم',
+        price: 25,
+        currency: 'points',
+        orderPrompt: 'ابعت يوزر حسابك',
+      },
+    });
+    const missing = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: item.json.product.id },
+    });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.json.error, 'missing_buyer_message');
+
+    const order = await api(ctx.port, 'POST', '/api/orders', {
+      cookie: session.cookie,
+      body: { productId: item.json.product.id, buyerMessage: '@diaa_user' },
+    });
+    assert.equal(order.status, 201);
+    assert.equal(order.json.order.status, 'pending');
+    assert.equal(order.json.order.buyerMessage, '@diaa_user');
+    assert.equal(order.json.user.points, 75);
+
+    const adminList = await api(ctx.port, 'GET', '/api/admin/orders', { cookie: session.cookie });
+    assert.equal(adminList.json.orders[0].buyerMessage, '@diaa_user');
+  } finally {
+    ctx.close();
+  }
+});
+
 test('a dollar product opens a pending request and does not spend points', async () => {
   const ctx = await boot();
   try {

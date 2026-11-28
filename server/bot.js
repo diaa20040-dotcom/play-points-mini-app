@@ -40,21 +40,14 @@ async function call(token, method, body) {
 function welcomeHtml(profile) {
   const name = profile?.first_name || profile?.name || 'صديقي';
   const user = profile?.username ? `@${escapeHtml(profile.username)}` : '';
-  const who = user ? `<b>${escapeHtml(name)}</b> · ${user}` : `<b>${escapeHtml(name)}</b>`;
+  const who = user ? `${escapeHtml(name)} · ${user}` : escapeHtml(name);
   return [
     '✨💎⭐️',
     '',
     `👋 مرحباً ${who}`,
     '',
-    '<b>كل ما تحتاجه لنقاط التشغيل موجود هنا</b>',
+    'كل ما تحتاجه لنقاط التشغيل موجود هنا',
     '<i>Everything you need for operating points is here</i>',
-    '',
-    '🎮 رصيدك · نقاطك',
-    '🎁 إحالات بمكافآت',
-    '🛍️ متجر · مهام',
-    '🏅 متصدّرو الدعوات',
-    '',
-    '〰️〰️〰️',
   ].join('\n');
 }
 
