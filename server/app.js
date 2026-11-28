@@ -774,6 +774,27 @@ export function createApp(options) {
   });
 
   if (options.botToken && options.publicUrl) {
+    app.get('/api/telegram/status', async (req, res) => {
+      try {
+        const response = await fetch(
+          `https://api.telegram.org/bot${options.botToken}/getWebhookInfo`,
+        );
+        const data = await response.json();
+        const info = data.result || {};
+        const expected = `${options.publicUrl.replace(/\/$/, '')}/api/telegram/webhook`;
+        res.json({
+          ok: Boolean(data.ok),
+          expectedWebhook: expected,
+          telegramUrl: info.url || '',
+          pendingUpdates: info.pending_update_count ?? null,
+          lastErrorDate: info.last_error_date ?? null,
+          lastErrorMessage: info.last_error_message || null,
+          urlMatches: info.url === expected,
+        });
+      } catch {
+        res.status(502).json({ ok: false, message: 'تعذر الاتصال بتيليجرام' });
+      }
+    });
     app.get('/api/telegram/webhook', (req, res) => {
       res.json({
         ok: true,

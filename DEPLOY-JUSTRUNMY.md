@@ -54,6 +54,15 @@ node server/bot.js configure-only
 - `PUBLIC_URL/api/telegram/webhook` في المتصفح (GET) لازم يرجع `ok: true` — **مش** 404. لو 404: `BOT_TOKEN` أو `PUBLIC_URL` فاضيين وقت التشغيل → راجع Env واحفظ وأعد التشغيل.
 - من تيليجرام: `/start` ثم **Open**.
 
+### من غير Shell (لو المنصة طالبة كريديت)
+
+التطبيق **يسجّل الـ webhook تلقائياً** عند كل تشغيل إذا `BOT_TOKEN` و `PUBLIC_URL` موجودين:
+
+1. صحّح المتغيرات في **Configuration** → **Save changes**
+2. من الصفحة الرئيسية للتطبيق اضغط **Restart** (مش لازم Shell)
+3. افتح في المتصفح: `PUBLIC_URL/api/telegram/status` — لازم `urlMatches: true`
+4. جرّب `/start` في تيليجرام
+
 ### البوت ساكت أو webhook «404»
 
 1. من **Shell**:
