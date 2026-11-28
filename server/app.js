@@ -774,6 +774,13 @@ export function createApp(options) {
   });
 
   if (options.botToken && options.publicUrl) {
+    app.get('/api/telegram/webhook', (req, res) => {
+      res.json({
+        ok: true,
+        message: 'مسار الـ webhook شغال — تيليجرام بيبعت POST هنا',
+        publicUrl: options.publicUrl,
+      });
+    });
     app.post('/api/telegram/webhook', (req, res) => {
       res.status(200).send('ok');
       const update = req.body;

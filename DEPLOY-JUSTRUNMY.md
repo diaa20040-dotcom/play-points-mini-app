@@ -51,7 +51,34 @@ node server/bot.js configure-only
 
 - افتح `PUBLIC_URL` في المتصفح — لازم تظهر واجهة بلاي بوينتس.
 - `PUBLIC_URL/api/health` لازم يرجع `{"ok":true,"db":true}`.
+- `PUBLIC_URL/api/telegram/webhook` في المتصفح (GET) لازم يرجع `ok: true` — **مش** 404. لو 404: `BOT_TOKEN` أو `PUBLIC_URL` فاضيين وقت التشغيل → راجع Env واحفظ وأعد التشغيل.
 - من تيليجرام: `/start` ثم **Open**.
+
+### البوت ساكت أو webhook «404»
+
+1. من **Shell**:
+
+```bash
+node server/bot.js configure-only
+```
+
+2. تأكد إن الرابط القديم (trycloudflare أو Preview) **مش** لسه مسجّل — نفس الأمر فوق بيحدّث الـ webhook على `PUBLIC_URL/api/telegram/webhook`.
+
+3. فحص تيليجرام (اطبع النتيجة في Shell، متبعتش التوكن في الشات):
+
+```bash
+node -e "fetch('https://api.telegram.org/bot'+process.env.BOT_TOKEN+'/getWebhookInfo').then(r=>r.json()).then(j=>console.log(j.result))"
+```
+
+لازم `url` يطابق `PUBLIC_URL/api/telegram/webhook`. لو `last_error_message` فيها 404، راجع `PUBLIC_URL` والمنفذ 8787.
+
+4. من داخل الحاوية:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8787/api/telegram/webhook
+```
+
+لازم يرجع `200`.
 
 ## موارد مقترحة
 
