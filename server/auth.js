@@ -1,10 +1,19 @@
 import crypto from 'node:crypto';
 
+/** @deprecated use parseReferralParam */
 export function normalizeCode(value) {
-  if (!value) return '';
+  return parseReferralParam(value).key;
+}
+
+/** Referral payload from start_param or ?ref= — prefers numeric Telegram user id. */
+export function parseReferralParam(value) {
+  if (!value) return { kind: '', key: '' };
   let text = String(value).trim();
-  if (text.startsWith('ref_')) text = text.slice(4);
-  return text.replace(/[^A-Za-z0-9]/g, '').slice(0, 12).toUpperCase();
+  if (text.startsWith('ref_')) text = text.slice(4).trim();
+  if (/^\d{4,20}$/.test(text)) return { kind: 'telegram', key: text };
+  const legacy = text.replace(/[^A-Za-z0-9]/g, '').slice(0, 12).toUpperCase();
+  if (legacy) return { kind: 'code', key: legacy };
+  return { kind: '', key: '' };
 }
 
 export function validateInitData(initData, botToken) {

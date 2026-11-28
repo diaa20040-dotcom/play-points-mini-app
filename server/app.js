@@ -1,13 +1,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import crypto from 'node:crypto';
 import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
 import { handleTelegramUpdate } from './bot.js';
 import {
-  codeFor,
   cookieHeader,
-  normalizeCode,
+  parseReferralParam,
   parseInitData,
   readSession,
   safeEqual,
@@ -63,7 +61,8 @@ export function createApp(options) {
       loanBalance: loan,
       availablePoints: Math.max(0, points - loan),
       referralCount,
-      referralCode: row.referral_code,
+      referralCode: row.telegram_id,
+      telegramId: row.telegram_id,
       isAdmin: Number(row.is_admin) === 1,
       isBanned: Number(row.is_banned) === 1,
       checkinAvailable: row.last_checkin !== todayStamp(),
@@ -291,9 +290,11 @@ export function createApp(options) {
       'SELECT name, created_at FROM users WHERE referred_by = ? ORDER BY id ASC',
     ).all(user.id);
     const username = app.locals.botUsername || 'bot';
+    const refId = String(user.telegram_id);
     res.json({
-      code: user.referral_code,
-      link: `https://t.me/${username}?startapp=ref_${user.referral_code}`,
+      code: refId,
+      telegramId: refId,
+      link: `https://t.me/${username}?startapp=ref_${refId}`,
       reward: getReferralRewards(db),
       invited: invited.map((row) => ({ name: row.name, createdAt: row.created_at })),
     });
@@ -748,7 +749,7 @@ function isAdminUser(profile, adminIds, adminUsernames) {
 
 function createUser(db, profile, startParam, admin, viaTelegram) {
   const now = new Date().toISOString();
-  const referral = uniqueCode(db, profile.telegramId);
+  const referral = String(profile.telegramId);
   const info = db.prepare(
     `INSERT INTO users (telegram_id, name, username, points, referral_code, is_admin, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -758,9 +759,9 @@ function createUser(db, profile, startParam, admin, viaTelegram) {
     db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, WELCOME, 'welcome', now);
   }
 
-  const ref = normalizeCode(startParam);
-  if (viaTelegram && ref && ref !== referral) {
-    const inviter = db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref);
+  const ref = parseReferralParam(startParam);
+  if (viaTelegram && ref.key && ref.key !== referral) {
+    const inviter = resolveInviter(db, ref);
     if (inviter && Number(inviter.id) !== id) {
       const reward = getReferralRewards(db);
       db.prepare('UPDATE users SET referred_by = ?, points = points + ? WHERE id = ?').run(inviter.id, reward.invitee, id);
@@ -772,13 +773,12 @@ function createUser(db, profile, startParam, admin, viaTelegram) {
   return reload(db, id);
 }
 
-function uniqueCode(db, telegramId) {
-  for (let n = 0; n < 6; n += 1) {
-    const code = n === 0 ? codeFor(telegramId) : codeFor(`${telegramId}:${n}`);
-    const hit = db.prepare('SELECT id FROM users WHERE referral_code = ?').get(code);
-    if (!hit) return code;
+function resolveInviter(db, ref) {
+  if (!ref?.key) return null;
+  if (ref.kind === 'telegram') {
+    return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(ref.key) || null;
   }
-  return crypto.randomBytes(3).toString('hex').toUpperCase();
+  return db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref.key) || null;
 }
 
 function reload(db, id) {

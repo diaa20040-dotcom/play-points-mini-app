@@ -102,6 +102,12 @@ function migrate(db) {
   if (!orderNames.has('buyer_message')) {
     db.exec("ALTER TABLE orders ADD COLUMN buyer_message TEXT NOT NULL DEFAULT ''");
   }
+  db.exec(`
+    UPDATE users
+    SET referral_code = telegram_id
+    WHERE telegram_id GLOB '[0-9]*'
+      AND referral_code != telegram_id
+  `);
 }
 
 const SEED = [
