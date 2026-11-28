@@ -68,19 +68,19 @@ async function demo(port, startParam) {
   return api(port, 'POST', '/api/session', { body: { demo: true, startParam } });
 }
 
-test('demo session opens one welcome balance and does not grant it twice', async () => {
+test('demo session starts without welcome bonus and stays stable', async () => {
   const ctx = await boot();
   try {
     const first = await demo(ctx.port);
     assert.equal(first.status, 200);
     assert.equal(first.json.user.name, 'ضيا');
-    assert.equal(first.json.user.points, 100);
+    assert.equal(first.json.user.points, 0);
     assert.equal(first.json.user.isAdmin, false);
     const second = await api(ctx.port, 'POST', '/api/session', {
       body: { demo: true },
       cookie: first.cookie,
     });
-    assert.equal(second.json.user.points, 100);
+    assert.equal(second.json.user.points, 0);
     assert.equal(second.json.user.id, first.json.user.id);
   } finally {
     ctx.close();
@@ -95,7 +95,7 @@ test('telegram initData creates the named user and a bad hash is rejected', asyn
     });
     assert.equal(good.status, 200);
     assert.equal(good.json.user.name, 'منى');
-    assert.equal(good.json.user.points, 100);
+    assert.equal(good.json.user.points, 0);
 
     const bad = await api(ctx.port, 'POST', '/api/session', {
       body: { initData: makeInitData({ id: 7, first_name: 'مزيف' }, {}, '999:OTHER') },
@@ -135,33 +135,33 @@ test('a referral pays both people once and ignores self and repeat joins', async
         initData: makeInitData({ id: 1, first_name: 'أمير' }, { start_param: `ref_${code}` }),
       },
     });
-    assert.equal(self.json.user.points, 100);
+    assert.equal(self.json.user.points, 0);
 
     const friend = await api(ctx.port, 'POST', '/api/session', {
       body: {
         initData: makeInitData({ id: 2, first_name: 'ليلى' }, { start_param: `ref_${code}` }),
       },
     });
-    assert.equal(friend.json.user.points, 125);
+    assert.equal(friend.json.user.points, 25);
 
     const inviterAfter = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
-    assert.equal(inviterAfter.json.user.points, 150);
+    assert.equal(inviterAfter.json.user.points, 50);
 
     const again = await api(ctx.port, 'POST', '/api/session', {
       body: {
         initData: makeInitData({ id: 2, first_name: 'ليلى' }, { start_param: `ref_${code}` }),
       },
     });
-    assert.equal(again.json.user.points, 125);
+    assert.equal(again.json.user.points, 25);
     const inviterFinal = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
-    assert.equal(inviterFinal.json.user.points, 150);
+    assert.equal(inviterFinal.json.user.points, 50);
 
     const unknown = await api(ctx.port, 'POST', '/api/session', {
       body: {
         initData: makeInitData({ id: 3, first_name: 'سامي' }, { start_param: 'ref_NOPE00' }),
       },
     });
-    assert.equal(unknown.json.user.points, 100);
+    assert.equal(unknown.json.user.points, 0);
 
     const list = await api(ctx.port, 'GET', '/api/referrals', { cookie: inviter.cookie });
     assert.equal(list.json.invited.length, 1);
@@ -207,12 +207,12 @@ test('daily check-in adds 15 once per UTC day', async () => {
     const session = await demo(ctx.port);
     const first = await api(ctx.port, 'POST', '/api/checkin', { cookie: session.cookie });
     assert.equal(first.status, 200);
-    assert.equal(first.json.user.points, 115);
+    assert.equal(first.json.user.points, 15);
     assert.equal(first.json.granted, 15);
     const second = await api(ctx.port, 'POST', '/api/checkin', { cookie: session.cookie });
     assert.equal(second.status, 200);
     assert.equal(second.json.already, true);
-    assert.equal(second.json.user.points, 115);
+    assert.equal(second.json.user.points, 15);
   } finally {
     ctx.close();
   }
@@ -283,6 +283,10 @@ test('points purchase deducts once and a short balance is left untouched', async
       cookie: session.cookie,
       body: { code: 'admin-test' },
     });
+    await api(ctx.port, 'POST', '/api/admin/points', {
+      cookie: session.cookie,
+      body: { userId: session.json.user.id, delta: 100 },
+    });
     const cheap = await api(ctx.port, 'POST', '/api/products', {
       cookie: session.cookie,
       body: { name: 'ملصق', price: 40, currency: 'points' },
@@ -319,6 +323,10 @@ test('order prompt requires buyer message and leaves points purchase pending', a
     await api(ctx.port, 'POST', '/api/admin/unlock', {
       cookie: session.cookie,
       body: { code: 'admin-test' },
+    });
+    await api(ctx.port, 'POST', '/api/admin/points', {
+      cookie: session.cookie,
+      body: { userId: session.json.user.id, delta: 100 },
     });
     const item = await api(ctx.port, 'POST', '/api/products', {
       cookie: session.cookie,
@@ -371,7 +379,7 @@ test('a dollar product opens a pending request and does not spend points', async
     assert.equal(order.status, 201);
     assert.equal(order.json.order.status, 'pending');
     assert.equal(order.json.order.currency, 'usd');
-    assert.equal(order.json.user.points, 100);
+    assert.equal(order.json.user.points, 0);
 
     const done = await api(ctx.port, 'POST', `/api/admin/orders/${order.json.order.id}`, {
       cookie: session.cookie,
@@ -485,7 +493,7 @@ test('admin point changes cannot drive a balance below zero', async () => {
       cookie: session.cookie,
       body: { userId: session.json.user.id, delta: 25 },
     });
-    assert.equal(added.json.user.points, 125);
+    assert.equal(added.json.user.points, 25);
     const wiped = await api(ctx.port, 'POST', '/api/admin/points', {
       cookie: session.cookie,
       body: { userId: session.json.user.id, delta: -9999 },
@@ -493,7 +501,23 @@ test('admin point changes cannot drive a balance below zero', async () => {
     assert.equal(wiped.status, 400);
     assert.equal(wiped.json.error, 'invalid_points');
     const me = await api(ctx.port, 'GET', '/api/me', { cookie: session.cookie });
-    assert.equal(me.json.user.points, 125);
+    assert.equal(me.json.user.points, 25);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('demo preview ignores referral codes', async () => {
+  const ctx = await boot();
+  try {
+    const inviter = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 61, first_name: 'كريم' }) },
+    });
+    const code = inviter.json.user.referralCode;
+    const friend = await demo(ctx.port, `ref_${code}`);
+    assert.equal(friend.json.user.points, 0);
+    const inviterAfter = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
+    assert.equal(inviterAfter.json.user.points, 0);
   } finally {
     ctx.close();
   }
@@ -568,9 +592,9 @@ test('admin can change referral reward amounts', async () => {
     const friend = await api(ctx.port, 'POST', '/api/session', {
       body: { initData: makeInitData({ id: 95, first_name: 'صديق' }), startParam: `ref_${code}` },
     });
-    assert.equal(friend.json.user.points, 100 + 40);
+    assert.equal(friend.json.user.points, 40);
     const inviterAfter = await api(ctx.port, 'GET', '/api/me', { cookie: inviter.cookie });
-    assert.equal(inviterAfter.json.user.points, 100 + 80);
+    assert.equal(inviterAfter.json.user.points, 80);
   } finally {
     ctx.close();
   }
@@ -632,10 +656,10 @@ test('admin tasks and check-in points work end to end', async () => {
       body: {},
     });
     assert.equal(claim.status, 200);
-    assert.equal(claim.json.user.points, 130);
+    assert.equal(claim.json.user.points, 30);
     const daily = await api(ctx.port, 'POST', '/api/checkin', { cookie: player.cookie });
     assert.equal(daily.json.granted, 20);
-    assert.equal(daily.json.user.points, 150);
+    assert.equal(daily.json.user.points, 50);
   } finally {
     ctx.close();
   }

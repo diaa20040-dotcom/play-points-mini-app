@@ -15,7 +15,7 @@ import {
   validateInitData,
 } from './auth.js';
 
-const WELCOME = 100;
+const WELCOME = 0;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createApp(options) {
@@ -98,6 +98,7 @@ export function createApp(options) {
     const initData = typeof body.initData === 'string' ? body.initData : '';
     let profile = null;
     let startParam = body.startParam || '';
+    let viaTelegram = false;
 
     if (initData) {
       if (!validateInitData(initData, options.botToken || '')) {
@@ -106,6 +107,7 @@ export function createApp(options) {
       }
       profile = parseInitData(initData);
       startParam = profile.startParam || startParam;
+      viaTelegram = true;
     } else if (body.demo === true) {
       if (!options.allowDemo) {
         res.status(401).json({ error: 'demo_disabled', message: 'التجربة متاحة جوه تيليجرام بس' });
@@ -117,7 +119,7 @@ export function createApp(options) {
       return;
     }
 
-    const user = upsertUser(db, profile, startParam, adminIds, adminUsernames);
+    const user = upsertUser(db, profile, startParam, adminIds, adminUsernames, viaTelegram);
     if (Number(user.is_banned) === 1) {
       res.status(403).json({ error: 'banned', message: 'الحساب موقوف' });
       return;
@@ -722,7 +724,7 @@ export function createApp(options) {
   return app;
 }
 
-function upsertUser(db, profile, startParam, adminIds, adminUsernames) {
+function upsertUser(db, profile, startParam, adminIds, adminUsernames, viaTelegram) {
   const admin = isAdminUser(profile, adminIds, adminUsernames);
   const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(profile.telegramId);
   if (existing) {
@@ -735,7 +737,7 @@ function upsertUser(db, profile, startParam, adminIds, adminUsernames) {
     );
     return reload(db, existing.id);
   }
-  return createUser(db, profile, startParam, admin);
+  return createUser(db, profile, startParam, admin, viaTelegram);
 }
 
 function isAdminUser(profile, adminIds, adminUsernames) {
@@ -744,7 +746,7 @@ function isAdminUser(profile, adminIds, adminUsernames) {
   return Boolean(username && adminUsernames.has(username));
 }
 
-function createUser(db, profile, startParam, admin) {
+function createUser(db, profile, startParam, admin, viaTelegram) {
   const now = new Date().toISOString();
   const referral = uniqueCode(db, profile.telegramId);
   const info = db.prepare(
@@ -752,10 +754,12 @@ function createUser(db, profile, startParam, admin) {
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(profile.telegramId, profile.name, profile.username || '', WELCOME, referral, admin ? 1 : 0, now);
   const id = Number(info.lastInsertRowid);
-  db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, WELCOME, 'welcome', now);
+  if (WELCOME > 0) {
+    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, WELCOME, 'welcome', now);
+  }
 
   const ref = normalizeCode(startParam);
-  if (ref && ref !== referral) {
+  if (viaTelegram && ref && ref !== referral) {
     const inviter = db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref);
     if (inviter && Number(inviter.id) !== id) {
       const reward = getReferralRewards(db);
