@@ -1,0 +1,18 @@
+services:
+  play-points:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DB_PATH: /app/data/play.db
+      ALLOW_DEMO: "0"
+      COOKIE_SECURE: "1"
+    volumes:
+      - play-data:/app/data
+
+volumes:
+  play-data:

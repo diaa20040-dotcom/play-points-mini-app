@@ -6,7 +6,9 @@
   "description": "Telegram Mini App for a Play Points style rewards store",
   "scripts": {
     "start": "node --experimental-sqlite server/index.js",
-    "test": "node --experimental-sqlite --test tests/api.test.js"
+    "test": "node --experimental-sqlite --test tests/api.test.js",
+    "db:backup": "node scripts/backup-db.mjs",
+    "bot:configure": "node server/bot.js configure-only"
   },
   "dependencies": {
     "express": "^4.21.2"

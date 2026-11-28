@@ -22,6 +22,15 @@ npm start
 
 طلب الدولار ما يخصمش نقاط؛ الأدمن يعلّم عليه تم التسليم. الاستبدال بالنقاط يخصم فورًا لو الرصيد يكفي.
 
+## قاعدة البيانات
+
+- SQLite ملف واحد في `data/play.db` (WAL + migrations تلقائية).
+- نسخة احتياطية: `npm run db:backup`
+
+## الاستضافة الرسمية
+
+خطوات VPS و Docker و HTTPS وربط الـ webhook: **[DEPLOY.md](./DEPLOY.md)**
+
 ## التذييل
 
 Built with BrainDaemon · Daemon Omega

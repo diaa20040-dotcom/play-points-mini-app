@@ -134,6 +134,15 @@ export function createApp(options) {
     res.json({ user: present(user), activity: activityOf(db, user.id) });
   });
 
+  app.get('/api/health', (_req, res) => {
+    try {
+      db.prepare('SELECT 1').get();
+      res.json({ ok: true, db: true });
+    } catch {
+      res.status(503).json({ ok: false, db: false });
+    }
+  });
+
   app.get('/api/config', (_req, res) => {
     const reward = getReferralRewards(db);
     res.json({
