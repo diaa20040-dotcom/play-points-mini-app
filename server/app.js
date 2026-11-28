@@ -876,12 +876,48 @@ function presentChannel(row) {
   };
 }
 
+function normalizeInviteUrl(raw) {
+  let value = String(raw || '').trim();
+  if (!value) return null;
+  if (/^@[A-Za-z0-9_]{4,}$/.test(value)) value = `https://t.me/${value.slice(1)}`;
+  if (!/^https?:\/\//i.test(value)) {
+    if (/^(t\.me|telegram\.me)\//i.test(value)) value = `https://${value}`;
+    else if (/^\+?[A-Za-z0-9_-]+$/.test(value) && !value.startsWith('@')) value = `https://t.me/${value}`;
+    else value = `https://${value.replace(/^\/+/, '')}`;
+  }
+  value = value.replace(/^http:\/\//i, 'https://');
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (host !== 't.me' && host !== 'telegram.me' && host !== 'www.t.me') return null;
+    const path = url.pathname + url.search;
+    if (!path || path === '/') return null;
+    const cleanHost = host === 'www.t.me' ? 't.me' : host;
+    return `https://${cleanHost}${path}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeChannelChatId(raw, inviteUrl) {
+  let chatId = String(raw || '').trim();
+  if (!chatId && inviteUrl) {
+    const publicMatch = inviteUrl.match(/^https:\/\/t\.me\/([A-Za-z0-9_]{4,32})(?:\/)?$/);
+    if (publicMatch) chatId = `@${publicMatch[1]}`;
+  }
+  if (!chatId) return '';
+  if (/^-?\d+$/.test(chatId)) return chatId;
+  if (!chatId.startsWith('@')) chatId = `@${chatId.replace(/^@/, '')}`;
+  return chatId;
+}
+
 function parseChannel(body) {
-  const chatId = String(body.chatId || '').trim();
   const title = String(body.title || '').trim();
-  const inviteUrl = String(body.inviteUrl || '').trim();
-  if (!chatId || chatId.length > 64 || !title || title.length > 80) return null;
-  if (!inviteUrl.startsWith('https://t.me/') && !inviteUrl.startsWith('https://telegram.me/')) return null;
+  const inviteUrl = normalizeInviteUrl(body.inviteUrl || body.invite_url || body.link);
+  const chatId = normalizeChannelChatId(body.chatId || body.chat_id, inviteUrl);
+  if (!title || title.length > 80) return null;
+  if (!inviteUrl) return null;
+  if (!chatId || chatId.length > 64) return null;
   return { chatId, title, inviteUrl };
 }
 

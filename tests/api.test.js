@@ -550,13 +550,15 @@ test('admin can add a required channel record', async () => {
       cookie: admin.cookie,
       body: {
         title: 'قناة تجريبية',
-        chatId: '@demo_channel',
-        inviteUrl: 'https://t.me/demo_channel',
+        chatId: 'demo_channel',
+        inviteUrl: 't.me/demo_channel',
       },
     });
     assert.equal(created.status, 201);
     const list = await api(ctx.port, 'GET', '/api/admin/channels', { cookie: admin.cookie });
     assert.equal(list.json.channels.length, 1);
+    assert.equal(list.json.channels[0].chatId, '@demo_channel');
+    assert.equal(list.json.channels[0].inviteUrl, 'https://t.me/demo_channel');
   } finally {
     ctx.close();
   }

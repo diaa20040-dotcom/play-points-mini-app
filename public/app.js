@@ -788,9 +788,26 @@ async function onReferralSettings(event) {
   }
 }
 
+function normalizeChannelForm(data) {
+  let inviteUrl = String(data.inviteUrl || '').trim();
+  if (inviteUrl && !/^https?:\/\//i.test(inviteUrl)) {
+    if (/^(t\.me|telegram\.me)\//i.test(inviteUrl)) inviteUrl = `https://${inviteUrl}`;
+    else if (inviteUrl.startsWith('@')) inviteUrl = `https://t.me/${inviteUrl.slice(1)}`;
+    else inviteUrl = `https://t.me/${inviteUrl.replace(/^\/+/, '')}`;
+  }
+  let chatId = String(data.chatId || '').trim();
+  if (chatId && !chatId.startsWith('@') && !/^-?\d+$/.test(chatId)) chatId = `@${chatId.replace(/^@/, '')}`;
+  return { title: String(data.title || '').trim(), chatId, inviteUrl };
+}
+
 async function onChannelAdd(event) {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const raw = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const data = normalizeChannelForm(raw);
+  if (!data.title || !data.inviteUrl) {
+    note(t('errors.invalid_channel'));
+    return;
+  }
   try {
     await call('/api/admin/channels', { method: 'POST', body: data });
     note(t('toast.channelAdded'));
