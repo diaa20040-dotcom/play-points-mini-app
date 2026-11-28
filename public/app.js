@@ -277,7 +277,6 @@ function referrals() {
         <button class="btn" type="button" data-share>${esc(t('referrals.share'))}</button>
         <button class="ghost" type="button" data-copy>${esc(t('referrals.copy'))}</button>
       </div>
-      <p class="hint" style="text-align:center">${esc(t('referrals.reward', data.reward))}</p>
     </section>
     <div class="section-title"><h2>${esc(t('referrals.list'))}</h2><span>${data.invited.length}</span></div>
     <div class="stack">${people || `<p class="empty">${esc(t('empty.invited'))}</p>`}</div>
