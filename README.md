@@ -29,7 +29,8 @@ npm start
 
 ## الاستضافة الرسمية
 
-خطوات VPS و Docker و HTTPS وربط الـ webhook: **[DEPLOY.md](./DEPLOY.md)**
+- **JustRunMy.App (Git + Dockerfile):** **[DEPLOY-JUSTRUNMY.md](./DEPLOY-JUSTRUNMY.md)**
+- VPS و Docker يدوي: **[DEPLOY.md](./DEPLOY.md)**
 
 ## التذييل
 
