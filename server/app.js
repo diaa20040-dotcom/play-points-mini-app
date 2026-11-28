@@ -4,6 +4,7 @@ import express from 'express';
 import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
 import { applyReferralOnSignup } from './referrals.js';
 import { handleTelegramUpdate } from './bot.js';
+import { isChatMember } from './telegram.js';
 import {
   cookieHeader,
   parseInitData,
@@ -176,7 +177,26 @@ export function createApp(options) {
     });
   });
 
-  app.post('/api/tasks/:id/claim', (req, res) => {
+  app.post('/api/tasks/:id/visit', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND active = 1').get(Number(req.params.id));
+    if (!task) {
+      res.status(404).json({ error: 'not_found', message: 'المهمة مش موجودة' });
+      return;
+    }
+    if ((task.verify_type || 'simple') !== 'link') {
+      res.status(400).json({ error: 'invalid_task', message: 'المهمة دي مش رابط' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      'INSERT OR IGNORE INTO task_link_visits (user_id, task_id, created_at) VALUES (?, ?, ?)',
+    ).run(user.id, task.id, now);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/tasks/:id/claim', async (req, res) => {
     const user = requireUser(req, res);
     if (!user) return;
     const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND active = 1').get(Number(req.params.id));
@@ -190,6 +210,30 @@ export function createApp(options) {
     if (existing) {
       res.status(400).json({ error: 'task_done', message: 'المهمة اتعملت خلاص' });
       return;
+    }
+    const verify = task.verify_type || 'simple';
+    if (verify === 'telegram') {
+      if (!options.botToken) {
+        res.status(503).json({ error: 'bot_offline', message: 'البوت مش متصل للتحقق' });
+        return;
+      }
+      if (!/^\d+$/.test(String(user.telegram_id))) {
+        res.status(400).json({ error: 'telegram_only', message: 'افتح المهمة من تيليجرام' });
+        return;
+      }
+      const joined = await isChatMember(options.botToken, task.task_chat_id, user.telegram_id);
+      if (!joined) {
+        res.status(400).json({ error: 'not_subscribed', message: 'اشترك في القناة أو الجروب وبعدين اضغط تحقق' });
+        return;
+      }
+    } else if (verify === 'link') {
+      const visit = db.prepare(
+        'SELECT id FROM task_link_visits WHERE user_id = ? AND task_id = ?',
+      ).get(user.id, task.id);
+      if (!visit) {
+        res.status(400).json({ error: 'visit_required', message: 'افتح الرابط الأول وبعدين اضغط تحقق' });
+        return;
+      }
     }
     const points = Number(task.points);
     const now = new Date().toISOString();
@@ -221,9 +265,19 @@ export function createApp(options) {
     }
     const now = new Date().toISOString();
     const info = db.prepare(
-      `INSERT INTO tasks (title, description, emoji, points, active, created_at)
-       VALUES (?, ?, ?, ?, 1, ?)`,
-    ).run(parsed.title, parsed.description, parsed.emoji, parsed.points, now);
+      `INSERT INTO tasks (title, description, emoji, points, verify_type, task_chat_id, task_invite_url, task_target_url, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    ).run(
+      parsed.title,
+      parsed.description,
+      parsed.emoji,
+      parsed.points,
+      parsed.verifyType,
+      parsed.chatId,
+      parsed.inviteUrl,
+      parsed.targetUrl,
+      now,
+    );
     const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(info.lastInsertRowid));
     res.status(201).json({ task: presentTask(row) });
   });
@@ -241,8 +295,19 @@ export function createApp(options) {
       return;
     }
     db.prepare(
-      'UPDATE tasks SET title = ?, description = ?, emoji = ?, points = ? WHERE id = ?',
-    ).run(parsed.title, parsed.description, parsed.emoji, parsed.points, existing.id);
+      `UPDATE tasks SET title = ?, description = ?, emoji = ?, points = ?, verify_type = ?,
+       task_chat_id = ?, task_invite_url = ?, task_target_url = ? WHERE id = ?`,
+    ).run(
+      parsed.title,
+      parsed.description,
+      parsed.emoji,
+      parsed.points,
+      parsed.verifyType,
+      parsed.chatId,
+      parsed.inviteUrl,
+      parsed.targetUrl,
+      existing.id,
+    );
     res.json({ task: presentTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(existing.id)) });
   });
 
@@ -845,9 +910,29 @@ function presentTask(row) {
     description: row.description || '',
     emoji: row.emoji || '✅',
     points: Number(row.points),
+    verifyType: row.verify_type || 'simple',
+    chatId: row.task_chat_id || '',
+    inviteUrl: row.task_invite_url || '',
+    targetUrl: row.task_target_url || '',
     active: Number(row.active) === 1,
     createdAt: row.created_at,
   };
+}
+
+function normalizeExternalUrl(raw) {
+  let value = String(raw || '').trim();
+  if (!value) return null;
+  if (!/^https?:\/\//i.test(value)) {
+    if (/^(t\.me|telegram\.me)\//i.test(value)) value = `https://${value}`;
+    else return null;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 function parseTask(body) {
@@ -855,9 +940,51 @@ function parseTask(body) {
   const description = String(body.description || '').trim().slice(0, 280);
   const emoji = String(body.emoji || '✅').trim().slice(0, 8) || '✅';
   const points = Number(body.points);
+  const verifyType = body.verifyType === 'telegram' ? 'telegram' : body.verifyType === 'link' ? 'link' : 'simple';
   if (!title || title.length > 80) return null;
   if (!Number.isInteger(points) || points <= 0 || points > 100000) return null;
-  return { title, description, emoji, points };
+  if (verifyType === 'telegram') {
+    const channel = parseChannel({
+      title: title.slice(0, 80),
+      chatId: body.chatId || body.chat_id,
+      inviteUrl: body.inviteUrl || body.invite_url || body.link,
+    });
+    if (!channel) return null;
+    return {
+      title,
+      description,
+      emoji,
+      points,
+      verifyType,
+      chatId: channel.chatId,
+      inviteUrl: channel.inviteUrl,
+      targetUrl: '',
+    };
+  }
+  if (verifyType === 'link') {
+    const targetUrl = normalizeExternalUrl(body.targetUrl || body.target_url || body.link);
+    if (!targetUrl) return null;
+    return {
+      title,
+      description,
+      emoji,
+      points,
+      verifyType,
+      chatId: '',
+      inviteUrl: '',
+      targetUrl,
+    };
+  }
+  return {
+    title,
+    description,
+    emoji,
+    points,
+    verifyType: 'simple',
+    chatId: '',
+    inviteUrl: '',
+    targetUrl: '',
+  };
 }
 
 function presentChannel(row) {

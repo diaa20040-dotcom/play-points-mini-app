@@ -242,16 +242,26 @@ function productCard(product) {
 }
 
 function tasks() {
-  const cards = state.tasks.map((task) => `
+  const cards = state.tasks.map((task) => {
+    const openUrl = task.verifyType === 'telegram' ? task.inviteUrl : task.targetUrl;
+  const openBtn = !task.done && openUrl
+      ? `<button class="ghost" type="button" data-open-task="${task.id}" data-url="${esc(openUrl)}">${esc(task.verifyType === 'telegram' ? t('tasks.join') : t('tasks.openLink'))}</button>`
+      : '';
+    return `
     <article class="product task-card">
       <div class="face">${esc(task.emoji || '✅')}</div>
       <h3>${esc(task.title)}</h3>
       <p>${esc(task.description || '')}</p>
+      <p class="hint">${esc(task.verifyType === 'telegram' ? t('tasks.kindTelegram') : task.verifyType === 'link' ? t('tasks.kindLink') : '')}</p>
       <span class="price points">${esc(t('tasks.points', { n: task.points }))}</span>
-      <button class="btn" type="button" data-claim-task="${task.id}" ${task.done ? 'disabled' : ''}>
-        ${esc(task.done ? t('tasks.done') : t('tasks.claim'))}
-      </button>
-    </article>`).join('');
+      <div class="row-actions" style="margin-top:10px">
+        ${openBtn}
+        <button class="btn" type="button" data-claim-task="${task.id}" ${task.done ? 'disabled' : ''}>
+          ${esc(task.done ? t('tasks.done') : t('tasks.verify'))}
+        </button>
+      </div>
+    </article>`;
+  }).join('');
   return `
     <section class="hero compact">
       <p class="kicker">${esc(t('tasks.title'))}</p>
@@ -427,6 +437,21 @@ function adminScreen() {
       <label>${esc(t('admin.taskDesc'))}<input name="description" maxlength="280"></label>
       <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="✅"></label>
       <label>${esc(t('admin.taskPoints'))}<input name="points" type="number" min="1" required></label>
+      <label>${esc(t('admin.taskType'))}
+        <select name="verifyType" id="task-verify-type">
+          <option value="telegram">${esc(t('admin.taskTypeTelegram'))}</option>
+          <option value="link">${esc(t('admin.taskTypeLink'))}</option>
+        </select>
+      </label>
+      <div id="task-fields-telegram">
+        <label>${esc(t('admin.chChatId'))}<input name="chatId" placeholder="@mychannel"></label>
+        <label>${esc(t('admin.chLink'))}<input name="inviteUrl" placeholder="t.me/mychannel"></label>
+        <p class="hint">${esc(t('admin.taskTelegramHint'))}</p>
+      </div>
+      <div id="task-fields-link" hidden>
+        <label>${esc(t('admin.taskLinkUrl'))}<input name="targetUrl" placeholder="https://example.com"></label>
+        <p class="hint">${esc(t('admin.taskLinkHint'))}</p>
+      </div>
       <button class="btn" type="submit">${esc(t('admin.saveTask'))}</button>
     </form>
     <div class="section-title"><h2>${esc(t('admin.tasksList'))}</h2></div>
@@ -434,7 +459,7 @@ function adminScreen() {
       <div class="ticket">
         <div class="meta">
           <strong>${esc(task.emoji)} ${esc(task.title)}</strong>
-          <em>${esc(t('tasks.points', { n: task.points }))}</em>
+          <em>${esc(t('tasks.points', { n: task.points }))} · ${esc(task.verifyType === 'telegram' ? t('admin.taskTypeTelegram') : task.verifyType === 'link' ? t('admin.taskTypeLink') : '—')}</em>
         </div>
         <button class="ghost" type="button" data-hide-task="${task.id}">${esc(t('admin.hide'))}</button>
       </div>`).join('') || `<p class="empty">${esc(t('empty.adminTasks'))}</p>`}</div>
@@ -543,6 +568,11 @@ function bind() {
   view.querySelector('#referral-reward-form')?.addEventListener('submit', onReferralSettings);
   view.querySelector('#checkin-settings-form')?.addEventListener('submit', onCheckinSettings);
   view.querySelector('#task-form')?.addEventListener('submit', onTaskCreate);
+  view.querySelector('#task-verify-type')?.addEventListener('change', syncTaskTypeFields);
+  syncTaskTypeFields();
+  view.querySelectorAll('[data-open-task]').forEach((button) => {
+    button.addEventListener('click', () => openTask(Number(button.dataset.openTask), button.dataset.url));
+  });
   view.querySelectorAll('[data-claim-task]').forEach((button) => {
     button.addEventListener('click', () => claimTask(Number(button.dataset.claimTask)));
   });
@@ -784,6 +814,36 @@ async function onCheckinSettings(event) {
   }
 }
 
+function syncTaskTypeFields() {
+  const select = document.querySelector('#task-verify-type');
+  const tgFields = document.querySelector('#task-fields-telegram');
+  const linkFields = document.querySelector('#task-fields-link');
+  if (!select || !tgFields || !linkFields) return;
+  const link = select.value === 'link';
+  tgFields.hidden = link;
+  linkFields.hidden = !link;
+  tgFields.querySelectorAll('input').forEach((input) => { input.required = !link; });
+  const target = linkFields.querySelector('input[name="targetUrl"]');
+  if (target) target.required = link;
+}
+
+async function openTask(taskId, url) {
+  const task = state.tasks.find((item) => item.id === taskId);
+  try {
+    if (task?.verifyType === 'link') {
+      await call(`/api/tasks/${taskId}/visit`, { method: 'POST', body: {} });
+    }
+    if (url) {
+      if (tg?.openTelegramLink && /t\.me|telegram\.me/i.test(url)) tg.openTelegramLink(url);
+      else if (tg?.openLink) tg.openLink(url);
+      else window.open(url, '_blank', 'noopener');
+    }
+    note(t('toast.taskOpened'));
+  } catch (error) {
+    note(error.message);
+  }
+}
+
 async function claimTask(taskId) {
   try {
     const result = await call(`/api/tasks/${taskId}/claim`, { method: 'POST', body: {} });
@@ -800,15 +860,24 @@ async function claimTask(taskId) {
 async function onTaskCreate(event) {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const verifyType = data.verifyType === 'link' ? 'link' : 'telegram';
+  const body = {
+    title: data.title,
+    description: data.description,
+    emoji: data.emoji,
+    points: Number(data.points),
+    verifyType,
+  };
+  if (verifyType === 'telegram') {
+    body.chatId = data.chatId;
+    body.inviteUrl = data.inviteUrl;
+  } else {
+    body.targetUrl = data.targetUrl;
+  }
   try {
     await call('/api/admin/tasks', {
       method: 'POST',
-      body: {
-        title: data.title,
-        description: data.description,
-        emoji: data.emoji,
-        points: Number(data.points),
-      },
+      body,
     });
     event.currentTarget.reset();
     note(t('toast.taskSaved'));

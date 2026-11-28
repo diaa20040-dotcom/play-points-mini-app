@@ -67,8 +67,19 @@ CREATE TABLE IF NOT EXISTS tasks (
   description TEXT NOT NULL DEFAULT '',
   emoji TEXT NOT NULL DEFAULT '✅',
   points INTEGER NOT NULL,
+  verify_type TEXT NOT NULL DEFAULT 'simple',
+  task_chat_id TEXT NOT NULL DEFAULT '',
+  task_invite_url TEXT NOT NULL DEFAULT '',
+  task_target_url TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_link_visits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  task_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, task_id)
 );
 CREATE TABLE IF NOT EXISTS task_completions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,6 +125,20 @@ function migrate(db) {
     WHERE telegram_id GLOB '[0-9]*'
       AND referral_code != telegram_id
   `);
+  const taskCols = db.prepare('PRAGMA table_info(tasks)').all();
+  const taskNames = new Set(taskCols.map((column) => column.name));
+  if (!taskNames.has('verify_type')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN verify_type TEXT NOT NULL DEFAULT 'simple'");
+  }
+  if (!taskNames.has('task_chat_id')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN task_chat_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!taskNames.has('task_invite_url')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN task_invite_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!taskNames.has('task_target_url')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN task_target_url TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 const SEED = [

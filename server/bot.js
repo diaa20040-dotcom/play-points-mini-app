@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listActiveChannels, openDatabase } from './db.js';
 import { captureReferralIntent, qualifyReferralIntent } from './referrals.js';
+import { isChatMember } from './telegram.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -63,10 +64,7 @@ function escapeHtml(text) {
 }
 
 async function memberOk(token, chatId, userId) {
-  const data = await call(token, 'getChatMember', { chat_id: chatId, user_id: userId });
-  if (!data.ok) return false;
-  const status = data.result?.status;
-  return status === 'member' || status === 'administrator' || status === 'creator';
+  return isChatMember(token, chatId, userId);
 }
 
 async function missingChannels(token, userId, channels) {

@@ -631,6 +631,37 @@ test('admin can add a required channel record', async () => {
   }
 });
 
+test('link task needs visit before claim', async () => {
+  const ctx = await boot();
+  try {
+    const session = await demo(ctx.port);
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: session.cookie,
+      body: { code: 'admin-test' },
+    });
+    const created = await api(ctx.port, 'POST', '/api/admin/tasks', {
+      cookie: session.cookie,
+      body: {
+        title: 'زيارة موقع',
+        points: 12,
+        verifyType: 'link',
+        targetUrl: 'https://example.com/page',
+      },
+    });
+    assert.equal(created.status, 201);
+    const taskId = created.json.task.id;
+    const denied = await api(ctx.port, 'POST', `/api/tasks/${taskId}/claim`, { cookie: session.cookie });
+    assert.equal(denied.status, 400);
+    assert.equal(denied.json.error, 'visit_required');
+    await api(ctx.port, 'POST', `/api/tasks/${taskId}/visit`, { cookie: session.cookie });
+    const claim = await api(ctx.port, 'POST', `/api/tasks/${taskId}/claim`, { cookie: session.cookie });
+    assert.equal(claim.status, 200);
+    assert.equal(claim.json.user.points, 12);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('admin tasks and check-in points work end to end', async () => {
   const ctx = await boot();
   try {
