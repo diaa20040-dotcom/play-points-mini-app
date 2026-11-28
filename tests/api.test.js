@@ -562,6 +562,43 @@ test('admin can add a required channel record', async () => {
   }
 });
 
+test('admin tasks and check-in points work end to end', async () => {
+  const ctx = await boot();
+  try {
+    const admin = await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 96, first_name: 'AdminT', username: 'adm6n' }) },
+    });
+    await api(ctx.port, 'POST', '/api/admin/unlock', {
+      cookie: admin.cookie,
+      body: { code: 'admin-test' },
+    });
+  const checkin = await api(ctx.port, 'POST', '/api/admin/settings/checkin', {
+      cookie: admin.cookie,
+      body: { points: 20 },
+    });
+    assert.equal(checkin.json.checkinPoints, 20);
+    const created = await api(ctx.port, 'POST', '/api/admin/tasks', {
+      cookie: admin.cookie,
+      body: { title: 'تابع القناة', description: 'اشترك', emoji: '📣', points: 30 },
+    });
+    assert.equal(created.status, 201);
+    const player = await demo(ctx.port);
+    const list = await api(ctx.port, 'GET', '/api/tasks', { cookie: player.cookie });
+    assert.equal(list.json.tasks.length, 1);
+    const claim = await api(ctx.port, 'POST', `/api/tasks/${list.json.tasks[0].id}/claim`, {
+      cookie: player.cookie,
+      body: {},
+    });
+    assert.equal(claim.status, 200);
+    assert.equal(claim.json.user.points, 130);
+    const daily = await api(ctx.port, 'POST', '/api/checkin', { cookie: player.cookie });
+    assert.equal(daily.json.granted, 20);
+    assert.equal(daily.json.user.points, 150);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('home page is the mini app shell', async () => {
   const ctx = await boot();
   try {

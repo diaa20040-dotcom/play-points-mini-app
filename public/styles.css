@@ -158,6 +158,14 @@ button, input, textarea { font-family: inherit; }
   background: linear-gradient(180deg, #ffe7a3, #f6c453);
 }
 
+.hero.compact {
+  padding-bottom: 8px;
+}
+
+.task-card {
+  text-align: start;
+}
+
 .admin-member {
   margin-top: 12px;
 }

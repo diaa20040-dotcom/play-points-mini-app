@@ -61,10 +61,27 @@ CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY NOT NULL,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  emoji TEXT NOT NULL DEFAULT '✅',
+  points INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_completions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  task_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, task_id)
+);
 `;
 
 const DEFAULT_REFERRAL_INVITER = 50;
 const DEFAULT_REFERRAL_INVITEE = 25;
+const DEFAULT_CHECKIN_POINTS = 15;
 
 function migrate(db) {
   const columns = db.prepare('PRAGMA table_info(users)').all();
@@ -90,6 +107,11 @@ function seedSettings(db) {
   );
   insert.run('referral_inviter', String(DEFAULT_REFERRAL_INVITER));
   insert.run('referral_invitee', String(DEFAULT_REFERRAL_INVITEE));
+  insert.run('checkin_points', String(DEFAULT_CHECKIN_POINTS));
+}
+
+export function getCheckinPoints(db) {
+  return getSettingInt(db, 'checkin_points', DEFAULT_CHECKIN_POINTS);
 }
 
 export function getSettingInt(db, key, fallback) {

@@ -16,6 +16,9 @@ const state = {
   currency: 'points',
   editing: null,
   referralReward: { inviter: 50, invitee: 25 },
+  checkinPoints: 15,
+  tasks: [],
+  adminTasks: [],
 };
 
 const view = document.querySelector('#view');
@@ -71,6 +74,7 @@ async function boot() {
   try {
     const config = await call('/api/config');
     if (config.referralReward) state.referralReward = config.referralReward;
+    if (config.checkinPoints != null) state.checkinPoints = config.checkinPoints;
   } catch {
     /* use defaults */
   }
@@ -92,14 +96,16 @@ async function boot() {
 }
 
 async function refresh() {
-  const [me, products, orders, board, referrals, tickets] = await Promise.all([
+  const [me, products, orders, board, referrals, tickets, taskList] = await Promise.all([
     call('/api/me'),
     call('/api/products'),
     call('/api/orders'),
     call('/api/leaderboard'),
     call('/api/referrals'),
     call('/api/tickets'),
+    call('/api/tasks'),
   ]);
+  state.tasks = taskList.tasks || [];
   state.user = me.user;
   state.activity = me.activity || [];
   state.products = products.products;
@@ -109,16 +115,19 @@ async function refresh() {
   state.referrals = referrals;
   state.tickets = tickets.tickets;
   if (state.user.isAdmin) {
-    const [adminTickets, adminOrders, adminChannels, adminSettings] = await Promise.all([
+    const [adminTickets, adminOrders, adminChannels, adminSettings, adminTasks] = await Promise.all([
       call('/api/admin/tickets'),
       call('/api/admin/orders'),
       call('/api/admin/channels'),
       call('/api/admin/settings'),
+      call('/api/admin/tasks'),
     ]);
+    state.adminTasks = (adminTasks.tasks || []).filter((item) => item.active);
     state.adminTickets = adminTickets.tickets;
     state.adminOrders = adminOrders.orders;
     state.adminChannels = (adminChannels.channels || []).filter((item) => item.active);
     state.referralReward = adminSettings.referralReward || state.referralReward;
+    if (adminSettings.checkinPoints != null) state.checkinPoints = adminSettings.checkinPoints;
   }
   render();
 }
@@ -128,7 +137,7 @@ function render() {
   headerStat.textContent = t('header.invites', { n: state.user.referralCount ?? 0 });
   updateChrome();
   clearMain();
-  const screens = { home, store, referrals, board, support, admin: adminScreen };
+  const screens = { home, store, tasks, referrals, board, support, admin: adminScreen };
   const screen = screens[state.tab] || home;
   view.innerHTML = screen();
   view.classList.remove('view');
@@ -164,7 +173,8 @@ function home() {
     <div class="grid">
       <button class="tile" type="button" data-go="store"><i>🛍️</i><b>${esc(t('home.tile.store'))}</b><span>${esc(t('home.tile.storeHint'))}</span></button>
       <button class="tile" type="button" data-go="referrals"><i>🎁</i><b>${esc(t('home.tile.referrals'))}</b><span>${esc(t('home.tile.referralsHint'))}</span></button>
-      <button class="tile" type="button" data-checkin ${user.checkinAvailable ? '' : 'disabled'}><i>✨</i><b>${esc(t('home.tile.checkin'))}</b><span>${esc(user.checkinAvailable ? t('home.tile.checkinOn') : t('home.tile.checkinOff'))}</span></button>
+      <button class="tile" type="button" data-checkin ${user.checkinAvailable ? '' : 'disabled'}><i>✨</i><b>${esc(t('home.tile.checkin'))}</b><span>${esc(user.checkinAvailable ? t('home.tile.checkinOn', { n: state.checkinPoints }) : t('home.tile.checkinOff'))}</span></button>
+      <button class="tile" type="button" data-go="tasks"><i>📋</i><b>${esc(t('home.tile.tasks'))}</b><span>${esc(t('home.tile.tasksHint'))}</span></button>
       <button class="tile" type="button" data-go="support"><i>💬</i><b>${esc(t('home.tile.support'))}</b><span>${esc(t('home.tile.supportHint'))}</span></button>
     </div>
     <div class="section-title"><h2>${esc(t('home.featured'))}</h2><span>${esc(t('home.swipe'))}</span></div>
@@ -209,6 +219,26 @@ function productCard(product) {
     : t('product.usd'))}
       </button>
     </article>`;
+}
+
+function tasks() {
+  const cards = state.tasks.map((task) => `
+    <article class="product task-card">
+      <div class="face">${esc(task.emoji || '✅')}</div>
+      <h3>${esc(task.title)}</h3>
+      <p>${esc(task.description || '')}</p>
+      <span class="price points">${esc(t('tasks.points', { n: task.points }))}</span>
+      <button class="btn" type="button" data-claim-task="${task.id}" ${task.done ? 'disabled' : ''}>
+        ${esc(task.done ? t('tasks.done') : t('tasks.claim'))}
+      </button>
+    </article>`).join('');
+  return `
+    <section class="hero compact">
+      <p class="kicker">${esc(t('tasks.title'))}</p>
+      <p class="hint">${esc(t('tasks.sub'))}</p>
+    </section>
+    <div class="stack">${cards || `<p class="empty">${esc(t('empty.tasks'))}</p>`}</div>
+  `;
 }
 
 function referrals() {
@@ -359,6 +389,11 @@ function adminScreen() {
       <button class="btn" type="submit">${esc(t('admin.search'))}</button>
     </form>
     ${memberCard}
+    <form class="panel" id="checkin-settings-form">
+      <h2 style="margin-top:0">${esc(t('admin.checkinPts'))}</h2>
+      <label>${esc(t('admin.checkinAmount'))}<input name="points" type="number" min="0" max="100000" required value="${state.checkinPoints}"></label>
+      <button class="btn" type="submit">${esc(t('admin.checkinSave'))}</button>
+    </form>
     <form class="panel" id="referral-reward-form">
       <h2 style="margin-top:0">${esc(t('admin.refRewards'))}</h2>
       <p class="hint">${esc(t('admin.refRewardsHint'))}</p>
@@ -366,6 +401,23 @@ function adminScreen() {
       <label>${esc(t('admin.refInviteePts'))}<input name="invitee" type="number" min="0" max="100000" required value="${state.referralReward.invitee}"></label>
       <button class="btn" type="submit">${esc(t('admin.refSave'))}</button>
     </form>
+    <form class="panel" id="task-form">
+      <h2 style="margin-top:0">${esc(t('admin.newTask'))}</h2>
+      <label>${esc(t('admin.taskTitle'))}<input name="title" required maxlength="80"></label>
+      <label>${esc(t('admin.taskDesc'))}<input name="description" maxlength="280"></label>
+      <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="✅"></label>
+      <label>${esc(t('admin.taskPoints'))}<input name="points" type="number" min="1" required></label>
+      <button class="btn" type="submit">${esc(t('admin.saveTask'))}</button>
+    </form>
+    <div class="section-title"><h2>${esc(t('admin.tasksList'))}</h2></div>
+    <div class="stack">${state.adminTasks.map((task) => `
+      <div class="ticket">
+        <div class="meta">
+          <strong>${esc(task.emoji)} ${esc(task.title)}</strong>
+          <em>${esc(t('tasks.points', { n: task.points }))}</em>
+        </div>
+        <button class="ghost" type="button" data-hide-task="${task.id}">${esc(t('admin.hide'))}</button>
+      </div>`).join('') || `<p class="empty">${esc(t('empty.adminTasks'))}</p>`}</div>
     <form class="panel" id="product-form">
       <h2 style="margin-top:0">${esc(editing ? t('admin.editProduct') : t('admin.newProduct'))}</h2>
       <label>${esc(t('admin.name'))}<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
@@ -426,7 +478,7 @@ function bind() {
     try {
       const result = await call('/api/checkin', { method: 'POST', body: {} });
       state.user = result.user;
-      note(result.already ? t('toast.checkinDone') : t('toast.checkinOk'));
+      note(result.already ? t('toast.checkinDone') : t('toast.checkinOk', { n: result.granted || state.checkinPoints }));
       haptic(result.already ? 'warning' : 'success');
       await refresh();
     } catch (error) {
@@ -458,6 +510,14 @@ function bind() {
   view.querySelector('#loan-form')?.addEventListener('submit', onLoan);
   view.querySelector('#channel-form')?.addEventListener('submit', onChannelAdd);
   view.querySelector('#referral-reward-form')?.addEventListener('submit', onReferralSettings);
+  view.querySelector('#checkin-settings-form')?.addEventListener('submit', onCheckinSettings);
+  view.querySelector('#task-form')?.addEventListener('submit', onTaskCreate);
+  view.querySelectorAll('[data-claim-task]').forEach((button) => {
+    button.addEventListener('click', () => claimTask(Number(button.dataset.claimTask)));
+  });
+  view.querySelectorAll('[data-hide-task]').forEach((button) => {
+    button.addEventListener('click', () => hideTask(Number(button.dataset.hideTask)));
+  });
   view.querySelector('[data-ban]')?.addEventListener('click', () => modBan(state.adminMember?.id, true));
   view.querySelector('[data-unban]')?.addEventListener('click', () => modBan(state.adminMember?.id, false));
   view.querySelectorAll('[data-drop-channel]').forEach((button) => {
@@ -647,6 +707,66 @@ async function onLoan(event) {
     state.adminMember = lookup.user;
     state.adminReferrals = lookup.referrals;
     render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function onCheckinSettings(event) {
+  event.preventDefault();
+  const points = Number(new FormData(event.currentTarget).get('points'));
+  try {
+    const result = await call('/api/admin/settings/checkin', {
+      method: 'POST',
+      body: { points },
+    });
+    state.checkinPoints = result.checkinPoints;
+    note(t('toast.checkinSettingsSaved'));
+    render();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function claimTask(taskId) {
+  try {
+    const result = await call(`/api/tasks/${taskId}/claim`, { method: 'POST', body: {} });
+    state.user = result.user;
+    note(t('toast.taskClaimed', { n: result.task.points }));
+    haptic('success');
+    await refresh();
+  } catch (error) {
+    note(error.message);
+    haptic('error');
+  }
+}
+
+async function onTaskCreate(event) {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  try {
+    await call('/api/admin/tasks', {
+      method: 'POST',
+      body: {
+        title: data.title,
+        description: data.description,
+        emoji: data.emoji,
+        points: Number(data.points),
+      },
+    });
+    event.currentTarget.reset();
+    note(t('toast.taskSaved'));
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function hideTask(id) {
+  try {
+    await call(`/api/admin/tasks/${id}`, { method: 'DELETE' });
+    note(t('toast.taskHidden'));
+    await refresh();
   } catch (error) {
     note(error.message);
   }

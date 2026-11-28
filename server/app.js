@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import crypto from 'node:crypto';
-import { getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
+import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
 import {
   codeFor,
   cookieHeader,
@@ -15,8 +15,6 @@ import {
 } from './auth.js';
 
 const WELCOME = 100;
-const CHECKIN = 15;
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createApp(options) {
@@ -139,6 +137,7 @@ export function createApp(options) {
       botUsername: app.locals.botUsername || '',
       allowDemo: Boolean(options.allowDemo),
       referralReward: reward,
+      checkinPoints: getCheckinPoints(db),
     });
   });
 
@@ -150,10 +149,109 @@ export function createApp(options) {
       res.json({ already: true, granted: 0, user: present(user) });
       return;
     }
+    const bonus = getCheckinPoints(db);
     const now = new Date().toISOString();
-    db.prepare('UPDATE users SET points = points + ?, last_checkin = ? WHERE id = ?').run(CHECKIN, today, user.id);
-    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(user.id, CHECKIN, 'checkin', now);
-    res.json({ already: false, granted: CHECKIN, user: present(reload(db, user.id)) });
+    db.prepare('UPDATE users SET points = points + ?, last_checkin = ? WHERE id = ?').run(bonus, today, user.id);
+    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(user.id, bonus, 'checkin', now);
+    res.json({ already: false, granted: bonus, user: present(reload(db, user.id)) });
+  });
+
+  app.get('/api/tasks', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const rows = db.prepare(
+      'SELECT * FROM tasks WHERE active = 1 ORDER BY id ASC',
+    ).all();
+    const done = new Set(
+      db.prepare('SELECT task_id FROM task_completions WHERE user_id = ?').all(user.id)
+        .map((row) => Number(row.task_id)),
+    );
+    res.json({
+      tasks: rows.map((row) => ({
+        ...presentTask(row),
+        done: done.has(Number(row.id)),
+      })),
+    });
+  });
+
+  app.post('/api/tasks/:id/claim', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND active = 1').get(Number(req.params.id));
+    if (!task) {
+      res.status(404).json({ error: 'not_found', message: 'المهمة مش موجودة' });
+      return;
+    }
+    const existing = db.prepare(
+      'SELECT id FROM task_completions WHERE user_id = ? AND task_id = ?',
+    ).get(user.id, task.id);
+    if (existing) {
+      res.status(400).json({ error: 'task_done', message: 'المهمة اتعملت خلاص' });
+      return;
+    }
+    const points = Number(task.points);
+    const now = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO task_completions (user_id, task_id, created_at) VALUES (?, ?, ?)',
+    ).run(user.id, task.id, now);
+    db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(points, user.id);
+    db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(
+      user.id,
+      points,
+      `task:${task.id}`,
+      now,
+    );
+    res.json({ task: presentTask(task), user: present(reload(db, user.id)) });
+  });
+
+  app.get('/api/admin/tasks', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rows = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all();
+    res.json({ tasks: rows.map(presentTask) });
+  });
+
+  app.post('/api/admin/tasks', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const parsed = parseTask(req.body || {});
+    if (!parsed) {
+      res.status(400).json({ error: 'invalid_task', message: 'راجع بيانات المهمة' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      `INSERT INTO tasks (title, description, emoji, points, active, created_at)
+       VALUES (?, ?, ?, ?, 1, ?)`,
+    ).run(parsed.title, parsed.description, parsed.emoji, parsed.points, now);
+    const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ task: presentTask(row) });
+  });
+
+  app.patch('/api/admin/tasks/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(req.params.id));
+    if (!existing) {
+      res.status(404).json({ error: 'not_found', message: 'المهمة مش موجودة' });
+      return;
+    }
+    const parsed = parseTask({ ...presentTask(existing), ...req.body });
+    if (!parsed) {
+      res.status(400).json({ error: 'invalid_task', message: 'راجع بيانات المهمة' });
+      return;
+    }
+    db.prepare(
+      'UPDATE tasks SET title = ?, description = ?, emoji = ?, points = ? WHERE id = ?',
+    ).run(parsed.title, parsed.description, parsed.emoji, parsed.points, existing.id);
+    res.json({ task: presentTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(existing.id)) });
+  });
+
+  app.delete('/api/admin/tasks/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const info = db.prepare('UPDATE tasks SET active = 0 WHERE id = ? AND active = 1').run(Number(req.params.id));
+    if (Number(info.changes) !== 1) {
+      res.status(404).json({ error: 'not_found', message: 'المهمة مش موجودة' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.get('/api/leaderboard', (req, res) => {
@@ -546,7 +644,21 @@ export function createApp(options) {
 
   app.get('/api/admin/settings', (req, res) => {
     if (!requireAdmin(req, res)) return;
-    res.json({ referralReward: getReferralRewards(db) });
+    res.json({
+      referralReward: getReferralRewards(db),
+      checkinPoints: getCheckinPoints(db),
+    });
+  });
+
+  app.post('/api/admin/settings/checkin', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const points = Number(req.body?.points);
+    if (!Number.isInteger(points) || points < 0 || points > 100000) {
+      res.status(400).json({ error: 'invalid_settings', message: 'قيمة التسجيل غير صالحة' });
+      return;
+    }
+    setSetting(db, 'checkin_points', points);
+    res.json({ checkinPoints: getCheckinPoints(db) });
   });
 
   app.post('/api/admin/settings/referrals', (req, res) => {
@@ -713,6 +825,28 @@ function insertOrder(db, userId, product, status, now) {
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(userId, product.id, product.name, product.price, product.currency, status, now);
   return presentOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.lastInsertRowid)));
+}
+
+function presentTask(row) {
+  return {
+    id: Number(row.id),
+    title: row.title,
+    description: row.description || '',
+    emoji: row.emoji || '✅',
+    points: Number(row.points),
+    active: Number(row.active) === 1,
+    createdAt: row.created_at,
+  };
+}
+
+function parseTask(body) {
+  const title = String(body.title || '').trim();
+  const description = String(body.description || '').trim().slice(0, 280);
+  const emoji = String(body.emoji || '✅').trim().slice(0, 8) || '✅';
+  const points = Number(body.points);
+  if (!title || title.length > 80) return null;
+  if (!Number.isInteger(points) || points <= 0 || points > 100000) return null;
+  return { title, description, emoji, points };
 }
 
 function presentChannel(row) {
