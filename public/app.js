@@ -79,9 +79,7 @@ async function boot() {
   } catch {
     /* use defaults */
   }
-  const params = new URLSearchParams(location.search);
-  const fromLink = params.get('ref') || '';
-  const startParam = tg?.initDataUnsafe?.start_param || (fromLink ? `ref_${fromLink.replace(/^ref_/, '')}` : '');
+  const startParam = tg?.initDataUnsafe?.start_param || '';
   try {
     const session = await call('/api/session', {
       method: 'POST',
@@ -525,9 +523,14 @@ function bind() {
     }
   });
   view.querySelector('[data-share]')?.addEventListener('click', () => {
-    const url = `https://t.me/share/url?url=${encodeURIComponent(state.referrals.link)}&text=${encodeURIComponent(t('referrals.shareText'))}`;
-    if (tg?.openTelegramLink) tg.openTelegramLink(url);
-    else window.open(url, '_blank', 'noopener');
+    const link = state.referrals.link;
+    const text = t('referrals.shareText');
+    if (tg?.shareUrl) tg.shareUrl(link, text);
+    else if (tg?.openTelegramLink) tg.openTelegramLink(link);
+    else {
+      const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+      window.open(url, '_blank', 'noopener');
+    }
   });
   view.querySelector('#ticket-form')?.addEventListener('submit', onTicket);
   view.querySelector('#unlock-form')?.addEventListener('submit', onUnlock);

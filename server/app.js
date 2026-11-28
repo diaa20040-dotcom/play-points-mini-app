@@ -2,10 +2,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
+import { applyReferralOnSignup } from './referrals.js';
 import { handleTelegramUpdate } from './bot.js';
 import {
   cookieHeader,
-  parseReferralParam,
   parseInitData,
   readSession,
   safeEqual,
@@ -759,26 +759,8 @@ function createUser(db, profile, startParam, admin, viaTelegram) {
     db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, WELCOME, 'welcome', now);
   }
 
-  const ref = parseReferralParam(startParam);
-  if (viaTelegram && ref.key && ref.key !== referral) {
-    const inviter = resolveInviter(db, ref);
-    if (inviter && Number(inviter.id) !== id) {
-      const reward = getReferralRewards(db);
-      db.prepare('UPDATE users SET referred_by = ?, points = points + ? WHERE id = ?').run(inviter.id, reward.invitee, id);
-      db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(reward.inviter, inviter.id);
-      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(id, reward.invitee, 'invitee', now);
-      db.prepare('INSERT INTO ledger (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(inviter.id, reward.inviter, 'inviter', now);
-    }
-  }
+  applyReferralOnSignup(db, id, profile, viaTelegram, startParam);
   return reload(db, id);
-}
-
-function resolveInviter(db, ref) {
-  if (!ref?.key) return null;
-  if (ref.kind === 'telegram') {
-    return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(ref.key) || null;
-  }
-  return db.prepare('SELECT * FROM users WHERE referral_code = ?').get(ref.key) || null;
 }
 
 function reload(db, id) {

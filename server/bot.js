@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listActiveChannels, openDatabase } from './db.js';
+import { captureReferralIntent, qualifyReferralIntent } from './referrals.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -97,9 +98,9 @@ function openKeyboard(url) {
 }
 
 async function sendGateOrWelcome(token, chatId, userId, profile, publicUrl, startPayload) {
-  const code = startPayload.replace(/^ref_/, '');
-  const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
+  const appUrl = publicUrl;
   const db = openDatabase(dbPath(), { seed: false });
+  if (startPayload) captureReferralIntent(db, userId, startPayload);
   const channels = listActiveChannels(db);
   if (channels.length > 0) {
     const missing = await missingChannels(token, userId, channels);
@@ -117,6 +118,9 @@ async function sendGateOrWelcome(token, chatId, userId, profile, publicUrl, star
       });
       return;
     }
+    qualifyReferralIntent(db, userId);
+  } else if (startPayload) {
+    qualifyReferralIntent(db, userId);
   }
   await call(token, 'sendMessage', {
     chat_id: chatId,
@@ -180,12 +184,12 @@ export async function handleTelegramUpdate(update, { token, publicUrl, dbPath: d
       });
       return;
     }
+    qualifyReferralIntent(db, userId);
     await call(token, 'answerCallbackQuery', {
       callback_query_id: query.id,
       text: 'تمام — افتح التطبيق',
     });
-    const code = payload.replace(/^ref_/, '');
-    const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
+    const appUrl = publicUrl;
     await call(token, 'editMessageText', {
       chat_id: chatId,
       message_id: query.message.message_id,

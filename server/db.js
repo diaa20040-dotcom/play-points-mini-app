@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS task_completions (
   created_at TEXT NOT NULL,
   UNIQUE(user_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS referral_pending (
+  telegram_id TEXT PRIMARY KEY NOT NULL,
+  inviter_telegram_id TEXT NOT NULL,
+  channels_ok INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
 `;
 
 const DEFAULT_REFERRAL_INVITER = 50;
