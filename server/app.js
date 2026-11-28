@@ -294,7 +294,7 @@ export function createApp(options) {
     res.json({
       code: refId,
       telegramId: refId,
-      link: `https://t.me/${username}?startapp=ref_${refId}`,
+      link: `https://t.me/${username}?start=ref_${refId}`,
       reward: getReferralRewards(db),
       invited: invited.map((row) => ({ name: row.name, createdAt: row.created_at })),
     });

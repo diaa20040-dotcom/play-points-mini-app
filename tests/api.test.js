@@ -166,7 +166,8 @@ test('a referral pays both people once and ignores self and repeat joins', async
     const list = await api(ctx.port, 'GET', '/api/referrals', { cookie: inviter.cookie });
     assert.equal(list.json.invited.length, 1);
     assert.equal(list.json.invited[0].name, 'ليلى');
-    assert.match(list.json.link, /startapp=ref_1/);
+    assert.match(list.json.link, /start=ref_1/);
+    assert.doesNotMatch(list.json.link, /startapp=/);
     assert.equal(list.json.code, '1');
     assert.equal(list.json.telegramId, '1');
   } finally {
