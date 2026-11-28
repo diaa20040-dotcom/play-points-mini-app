@@ -17,7 +17,7 @@ const PACKS = {
     'home.balance': 'رصيدك',
     'home.hello': 'أهلاً، {name}',
     'home.point': 'نقطة',
-    'home.tagline': 'جميع ما تحتاجه لنقاط التشغيل موجود هنا',
+    'home.tagline': 'كل ما تحتاجه لنقاط التشغيل موجود هنا',
     'header.invites': '🎁 {n}',
     'home.tile.store': 'المتجر',
     'home.tile.storeHint': 'نقاط أو دولار',

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import crypto from 'node:crypto';
 import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
+import { handleTelegramUpdate } from './bot.js';
 import {
   codeFor,
   cookieHeader,
@@ -687,6 +688,21 @@ export function createApp(options) {
     }
     res.json({ ok: true });
   });
+
+  if (options.botToken && options.publicUrl) {
+    app.post('/api/telegram/webhook', (req, res) => {
+      res.status(200).send('ok');
+      const update = req.body;
+      if (!update || typeof update !== 'object') return;
+      handleTelegramUpdate(update, {
+        token: options.botToken,
+        publicUrl: options.publicUrl,
+        dbPath: options.dbPath,
+      }).catch(() => {
+        /* logged inside bot */
+      });
+    });
+  }
 
   app.use(express.static(path.join(__dirname, '../public'), {
     etag: false,

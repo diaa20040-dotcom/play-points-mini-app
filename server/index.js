@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
+import { configureBot } from './bot.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,8 +20,11 @@ loadEnv();
 const dataDir = path.join(root, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 
+const publicUrl = process.env.PUBLIC_URL || '';
+
 const app = createApp({
   dbPath: process.env.DB_PATH || path.join(dataDir, 'play.db'),
+  publicUrl,
   botToken: process.env.BOT_TOKEN || '',
   adminCode: process.env.ADMIN_CODE || '',
   adminTelegramIds: process.env.ADMIN_TELEGRAM_IDS || '',
@@ -34,20 +38,27 @@ const app = createApp({
 const port = Number(process.env.PORT || 8787);
 app.listen(port, '0.0.0.0', () => {
   console.log(`play-points listening on ${port}`);
+  if (process.env.BOT_TOKEN && publicUrl) {
+    configureBot(process.env.BOT_TOKEN, publicUrl, { useWebhook: true })
+      .then((username) => {
+        if (username) {
+          app.locals.botUsername = username;
+          console.log(`bot @${username} webhook ready`);
+        } else {
+          console.log('bot webhook configure failed');
+        }
+      })
+      .catch(() => {
+        console.log('bot webhook configure error');
+      });
+  } else if (process.env.BOT_TOKEN) {
+    fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/getMe`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (data?.ok && data.result?.username) {
+          app.locals.botUsername = data.result.username;
+        }
+      })
+      .catch(() => {});
+  }
 });
-
-if (process.env.BOT_TOKEN) {
-  fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/getMe`)
-    .then((response) => response.json())
-    .then((data) => {
-      if (data?.ok && data.result?.username) {
-        app.locals.botUsername = data.result.username;
-        console.log(`bot @${data.result.username} connected`);
-      } else {
-        console.log('bot identity was not confirmed');
-      }
-    })
-    .catch(() => {
-      console.log('bot identity lookup failed');
-    });
-}

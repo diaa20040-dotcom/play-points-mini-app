@@ -37,23 +37,24 @@ async function call(token, method, body) {
   return data;
 }
 
-function welcomeHtml(name) {
-  const who = name ? `${escapeHtml(name)}` : 'صديقي';
+function welcomeHtml(profile) {
+  const name = profile?.first_name || profile?.name || 'صديقي';
+  const user = profile?.username ? `@${escapeHtml(profile.username)}` : '';
+  const who = user ? `<b>${escapeHtml(name)}</b> · ${user}` : `<b>${escapeHtml(name)}</b>`;
   return [
-    '✨💎⭐️  <b>Play Points</b>  ⭐️💎✨',
+    '✨💎⭐️',
     '',
-    `👋 <b>${who}</b>`,
+    `👋 مرحباً ${who}`,
     '',
-    '🔥 <b>جميع ما تحتاجه لنقاط التشغيل موجود هنا</b>',
-    '<i>Everything you need for Play Points is here</i>',
+    '<b>كل ما تحتاجه لنقاط التشغيل موجود هنا</b>',
+    '<i>Everything you need for operating points is here</i>',
     '',
     '🎮 رصيدك · نقاطك',
     '🎁 إحالات بمكافآت',
-    '🛍️ متجر استبدال',
+    '🛍️ متجر · مهام',
     '🏅 متصدّرو الدعوات',
     '',
     '〰️〰️〰️',
-    '🚀 <b>Open</b>',
   ].join('\n');
 }
 
@@ -102,7 +103,7 @@ function openKeyboard(url) {
   };
 }
 
-async function sendGateOrWelcome(token, chatId, userId, firstName, publicUrl, startPayload) {
+async function sendGateOrWelcome(token, chatId, userId, profile, publicUrl, startPayload) {
   const code = startPayload.replace(/^ref_/, '');
   const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
   const db = openDatabase(dbPath(), { seed: false });
@@ -127,16 +128,25 @@ async function sendGateOrWelcome(token, chatId, userId, firstName, publicUrl, st
   await call(token, 'sendMessage', {
     chat_id: chatId,
     parse_mode: 'HTML',
-    text: welcomeHtml(firstName),
+    text: welcomeHtml(profile),
     reply_markup: openKeyboard(appUrl),
     disable_web_page_preview: true,
   });
 }
 
-export async function configureBot(token, publicUrl) {
+export async function configureBot(token, publicUrl, { useWebhook = true } = {}) {
   const me = await call(token, 'getMe');
   if (!me.ok) return null;
-  await call(token, 'deleteWebhook', { drop_pending_updates: false });
+  if (useWebhook) {
+    const hook = `${publicUrl.replace(/\/$/, '')}/api/telegram/webhook`;
+    await call(token, 'setWebhook', {
+      url: hook,
+      allowed_updates: ['message', 'callback_query'],
+      drop_pending_updates: true,
+    });
+  } else {
+    await call(token, 'deleteWebhook', { drop_pending_updates: false });
+  }
   await call(token, 'setChatMenuButton', {
     menu_button: {
       type: 'web_app',
@@ -153,6 +163,60 @@ export async function configureBot(token, publicUrl) {
   return me.result.username;
 }
 
+export async function handleTelegramUpdate(update, { token, publicUrl, dbPath: databasePath }) {
+  const dbFile = databasePath || dbPath();
+
+  if (update.callback_query?.data?.startsWith('check_subs')) {
+    const query = update.callback_query;
+    const userId = query.from.id;
+    const chatId = query.message.chat.id;
+    const payload = query.data.includes(':') ? query.data.split(':').slice(1).join(':') : '';
+    const db = openDatabase(dbFile, { seed: false });
+    const channels = listActiveChannels(db);
+    const missing = await missingChannels(token, userId, channels);
+    if (missing.length > 0) {
+      await call(token, 'answerCallbackQuery', {
+        callback_query_id: query.id,
+        text: 'لسه محتاج تشترك في كل القنوات',
+        show_alert: true,
+      });
+      await call(token, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        reply_markup: joinKeyboard(missing, payload),
+      });
+      return;
+    }
+    await call(token, 'answerCallbackQuery', {
+      callback_query_id: query.id,
+      text: 'تمام — افتح التطبيق',
+    });
+    const code = payload.replace(/^ref_/, '');
+    const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
+    await call(token, 'editMessageText', {
+      chat_id: chatId,
+      message_id: query.message.message_id,
+      parse_mode: 'HTML',
+      text: welcomeHtml(query.from),
+      reply_markup: openKeyboard(appUrl),
+      disable_web_page_preview: true,
+    });
+    return;
+  }
+
+  const message = update.message;
+  if (!message?.text?.startsWith('/start')) return;
+  const payload = message.text.split(/\s+/)[1] || '';
+  await sendGateOrWelcome(
+    token,
+    message.chat.id,
+    message.from.id,
+    message.from,
+    publicUrl,
+    payload,
+  );
+}
+
 export async function pollBot(token, publicUrl) {
   let offset = 0;
   for (;;) {
@@ -165,56 +229,7 @@ export async function pollBot(token, publicUrl) {
       }
       for (const update of data.result || []) {
         offset = update.update_id + 1;
-
-        if (update.callback_query?.data?.startsWith('check_subs')) {
-          const query = update.callback_query;
-          const userId = query.from.id;
-          const chatId = query.message.chat.id;
-          const payload = query.data.includes(':') ? query.data.split(':').slice(1).join(':') : '';
-          const db = openDatabase(dbPath(), { seed: false });
-          const channels = listActiveChannels(db);
-          const missing = await missingChannels(token, userId, channels);
-          if (missing.length > 0) {
-            await call(token, 'answerCallbackQuery', {
-              callback_query_id: query.id,
-              text: 'لسه محتاج تشترك في كل القنوات',
-              show_alert: true,
-            });
-            await call(token, 'editMessageReplyMarkup', {
-              chat_id: chatId,
-              message_id: query.message.message_id,
-              reply_markup: joinKeyboard(missing, payload),
-            });
-            continue;
-          }
-          await call(token, 'answerCallbackQuery', {
-            callback_query_id: query.id,
-            text: 'تمام — افتح التطبيق',
-          });
-          const code = payload.replace(/^ref_/, '');
-          const appUrl = code ? `${publicUrl}/?ref=${encodeURIComponent(code)}` : publicUrl;
-          await call(token, 'editMessageText', {
-            chat_id: chatId,
-            message_id: query.message.message_id,
-            parse_mode: 'HTML',
-            text: welcomeHtml(query.from.first_name),
-            reply_markup: openKeyboard(appUrl),
-            disable_web_page_preview: true,
-          });
-          continue;
-        }
-
-        const message = update.message;
-        if (!message?.text?.startsWith('/start')) continue;
-        const payload = message.text.split(/\s+/)[1] || '';
-        await sendGateOrWelcome(
-          token,
-          message.chat.id,
-          message.from.id,
-          message.from.first_name,
-          publicUrl,
-          payload,
-        );
+        await handleTelegramUpdate(update, { token, publicUrl });
       }
     } catch {
       await delay(3000);
