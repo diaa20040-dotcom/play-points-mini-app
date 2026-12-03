@@ -13,6 +13,8 @@ import {
   presentContest,
   ticketStats,
   verifyContestChannel,
+  normalizeContestChannelFields,
+  validateContestChannelForAdmin,
 } from './contests.js';
 import { handleTelegramUpdate } from './bot.js';
 import { isChatMember } from './telegram.js';
@@ -242,7 +244,7 @@ export function createApp(options) {
         return;
       }
       const joined = await isChatMember(options.botToken, task.task_chat_id, user.telegram_id);
-      if (!joined) {
+      if (!joined.ok) {
         res.status(400).json({ error: 'not_subscribed', message: 'اشترك في القناة أو الجروب وبعدين اضغط تحقق' });
         return;
       }
@@ -472,13 +474,18 @@ export function createApp(options) {
     if (!verify.ok) {
       const messages = {
         bot_offline: 'البوت مش متصل للتحقق',
-        telegram_only: 'افتح المسابقة من تيليجرام',
-        not_subscribed: 'اشترك في قناة المسابقة وبعدين اضغط تحقق',
+        telegram_only: 'افتح المسابقة من داخل تيليجرام (مش من المتصفح)',
+        not_subscribed: '① اضغط «انضم للقناة» ② اشترك ③ ارجع واضغط «تحقق وادخل السحب»',
+        bot_not_admin: 'البوت لازم يكون أدمن في القناة. اطلب مسؤول القناة يضيف البوت كأدمن',
+        chat_not_found: 'معرّف القناة غلط. الأدمن يعدّله من لوحة الأدمن (@اسم القناة أو -100…)',
+        bad_channel_config: 'إعداد القناة ناقص — تواصل مع الأدمن',
+        bot_cannot_verify: 'مش قادرين نتحقق من القناة دلوقتي. جرّب بعد دقيقة',
       };
       res.status(400).json({
         error: verify.error,
-        message: messages[verify.error] || 'مش قادرين نتحقق',
+        message: messages[verify.error] || verify.detail || 'مش قادرين نتحقق',
         inviteUrl: contest.channel_invite_url,
+        step: verify.error === 'not_subscribed' ? 'join_first' : 'admin',
       });
       return;
     }
@@ -512,15 +519,61 @@ export function createApp(options) {
     res.json({ contests });
   });
 
-  app.post('/api/admin/contests', (req, res) => {
+  app.post('/api/admin/contests/validate-channel', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const chatId = String(req.body?.channelChatId || '').trim();
+    if (!chatId) {
+      res.status(400).json({ error: 'invalid', message: 'اكتب @القناة أو رابط t.me' });
+      return;
+    }
+    if (!options.botToken) {
+      res.status(503).json({ error: 'bot_offline', message: 'البوت مش متصل' });
+      return;
+    }
+    const check = await validateContestChannelForAdmin(options.botToken, chatId);
+    const hint = {
+      bot_not_admin: 'أضف @Playppaoinbot كأدمن في القناة',
+      bot_not_in_chat: 'ضيف البوت للقناة أو الجروب الأول',
+      chat_not_found: 'تأكد من @username أو الـ Chat ID (-100…)',
+    };
+    if (!check.ok) {
+      res.status(400).json({
+        ok: false,
+        error: check.reason,
+        message: hint[check.reason] || check.detail || 'القناة مش جاهزة',
+        normalizedChatId: check.chatId,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      normalizedChatId: check.chatId,
+      chatTitle: check.chatTitle,
+      message: 'تمام — البوت يقدر يتحقق من المشتركين',
+    });
+  });
+
+  app.post('/api/admin/contests', async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const body = req.body || {};
     const title = String(body.title || '').trim();
-    const channelChatId = String(body.channelChatId || '').trim();
-    const channelInviteUrl = String(body.channelInviteUrl || '').trim();
-    if (!title || !channelChatId || !channelInviteUrl) {
-      res.status(400).json({ error: 'invalid', message: 'العنوان والقناة مطلوبين' });
+    const { chatId, inviteUrl } = normalizeContestChannelFields(body);
+    if (!title || !chatId || !inviteUrl) {
+      res.status(400).json({ error: 'invalid', message: 'العنوان و @القناة مطلوبين' });
       return;
+    }
+    let channelTitle = String(body.channelTitle || '').trim();
+    if (options.botToken && body.skipBotCheck !== true) {
+      const check = await validateContestChannelForAdmin(options.botToken, chatId);
+      if (!check.ok) {
+        res.status(400).json({
+          error: check.reason,
+          message: 'البوت لازم يكون أدمن في القناة قبل ما تنشر المسابقة',
+          normalizedChatId: check.chatId,
+        });
+        return;
+      }
+      if (!channelTitle && check.chatTitle) channelTitle = check.chatTitle;
     }
     const now = new Date().toISOString();
     const info = db.prepare(
@@ -531,9 +584,9 @@ export function createApp(options) {
       String(body.description || '').trim(),
       String(body.emoji || '🎰').trim() || '🎰',
       String(body.prizeLabel || '').trim(),
-      channelChatId,
-      String(body.channelTitle || '').trim(),
-      channelInviteUrl,
+      chatId,
+      channelTitle,
+      inviteUrl,
       now,
     );
     const row = db.prepare('SELECT * FROM contests WHERE id = ?').get(Number(info.lastInsertRowid));
@@ -549,6 +602,9 @@ export function createApp(options) {
     }
     const body = req.body || {};
     const title = body.title !== undefined ? String(body.title).trim() : existing.title;
+    const normalized = body.channelChatId !== undefined
+      ? normalizeContestChannelFields(body)
+      : { chatId: existing.channel_chat_id, inviteUrl: existing.channel_invite_url };
     db.prepare(
       `UPDATE contests SET title = ?, description = ?, emoji = ?, prize_label = ?,
        channel_chat_id = ?, channel_title = ?, channel_invite_url = ?, active = ? WHERE id = ?`,
@@ -557,9 +613,9 @@ export function createApp(options) {
       body.description !== undefined ? String(body.description).trim() : existing.description,
       body.emoji !== undefined ? String(body.emoji).trim() || '🎰' : existing.emoji,
       body.prizeLabel !== undefined ? String(body.prizeLabel).trim() : existing.prize_label,
-      body.channelChatId !== undefined ? String(body.channelChatId).trim() : existing.channel_chat_id,
+      normalized.chatId,
       body.channelTitle !== undefined ? String(body.channelTitle).trim() : existing.channel_title,
-      body.channelInviteUrl !== undefined ? String(body.channelInviteUrl).trim() : existing.channel_invite_url,
+      normalized.inviteUrl,
       body.active !== undefined ? (body.active ? 1 : 0) : existing.active,
       existing.id,
     );

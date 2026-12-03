@@ -239,8 +239,13 @@ function contestCard(contest) {
         <span style="font-weight:600;opacity:.85">· ${esc(t('contests.ticketBreakdown', { entry: entered ? 1 : 0, ref: contest.referralTickets || 0 }))}</span>
       </div>
       ${winner}
+      ${entered ? '' : `<ol class="contest-steps hint">
+        <li>${esc(t('contests.step1'))}</li>
+        <li>${esc(t('contests.step2'))}</li>
+        <li>${esc(t('contests.step3'))}</li>
+      </ol>`}
       <div class="row-actions">
-        <a class="ghost" href="${esc(contest.channelInviteUrl)}" target="_blank" rel="noopener noreferrer">${esc(t('contests.joinChannel'))} · ${esc(contest.channelTitle || '')}</a>
+        <button class="ghost" type="button" data-open-contest-channel="${contest.id}" data-url="${esc(contest.channelInviteUrl)}">${esc(t('contests.joinChannel'))}${contest.channelTitle ? ` · ${esc(contest.channelTitle)}` : ''}</button>
         <button class="btn" type="button" data-enter-contest="${contest.id}" ${entered ? 'disabled' : ''}>
           ${esc(entered ? t('contests.entered') : t('contests.verify'))}
         </button>
@@ -503,8 +508,10 @@ function adminScreen() {
       <label>${esc(t('admin.contestPrize'))}<input name="prizeLabel" required maxlength="80" placeholder="50 نجمة"></label>
       <p class="hint">${esc(t('admin.contestChannel'))}</p>
       <label>${esc(t('admin.chTitle'))}<input name="channelTitle" required maxlength="80"></label>
-      <label>${esc(t('admin.chChatId'))}<input name="channelChatId" required placeholder="@mychannel"></label>
-      <label>${esc(t('admin.chLink'))}<input name="channelInviteUrl" required placeholder="https://t.me/..."></label>
+      <label>${esc(t('admin.chChatId'))}<input name="channelChatId" required placeholder="@Cryptxaa"></label>
+      <p class="hint">${esc(t('contests.channelIdHint'))}</p>
+      <label>${esc(t('admin.chLink'))}<input name="channelInviteUrl" required placeholder="https://t.me/Cryptxaa"></label>
+      <button class="ghost" type="button" id="validate-channel-btn">${esc(t('admin.validateChannel'))}</button>
       <button class="btn" type="submit">${esc(t('admin.saveContest'))}</button>
     </form>
     <div class="section-title"><h2>${esc(t('admin.contests'))}</h2></div>
@@ -604,6 +611,10 @@ function bind() {
   view.querySelectorAll('[data-enter-contest]').forEach((button) => {
     button.addEventListener('click', () => enterContest(Number(button.dataset.enterContest)));
   });
+  view.querySelectorAll('[data-open-contest-channel]').forEach((button) => {
+    button.addEventListener('click', () => openContestChannel(button.dataset.url));
+  });
+  view.querySelector('#validate-channel-btn')?.addEventListener('click', validateContestChannel);
   view.querySelectorAll('[data-copy-contest]').forEach((button) => {
     button.addEventListener('click', () => copyContestLink(Number(button.dataset.copyContest)));
   });
@@ -1014,6 +1025,20 @@ function contestById(id) {
     || (state.adminContests || []).find((item) => item.id === id);
 }
 
+function openContestChannel(url) {
+  const link = String(url || '').trim();
+  if (!link) return;
+  try {
+    if (tg?.openTelegramLink) tg.openTelegramLink(link);
+    else if (tg?.openLink) tg.openLink(link);
+    else window.open(link, '_blank', 'noopener');
+  } catch {
+    window.open(link, '_blank', 'noopener');
+  }
+  note(t('toast.contestOpenedChannel'));
+  haptic('selection');
+}
+
 async function enterContest(id) {
   try {
     const result = await call(`/api/contests/${id}/enter`, { method: 'POST', body: {} });
@@ -1023,11 +1048,31 @@ async function enterContest(id) {
     haptic(result.alreadyEntered ? 'warning' : 'success');
     await refresh();
   } catch (error) {
-    if (error.data?.inviteUrl) {
-      try { tg?.openLink?.(error.data.inviteUrl); } catch { window.open(error.data.inviteUrl, '_blank', 'noopener'); }
+    const msg = error.data?.message || error.message;
+    note(msg);
+    if (error.data?.step === 'join_first' && error.data?.inviteUrl) {
+      openContestChannel(error.data.inviteUrl);
     }
-    note(error.message);
     haptic('error');
+  }
+}
+
+async function validateContestChannel() {
+  const input = view.querySelector('#contest-form input[name="channelChatId"]');
+  if (!input?.value?.trim()) {
+    note(t('contests.channelIdHint'));
+    return;
+  }
+  try {
+    const result = await call('/api/admin/contests/validate-channel', {
+      method: 'POST',
+      body: { channelChatId: input.value.trim() },
+    });
+    if (input && result.normalizedChatId) input.value = result.normalizedChatId;
+    note(result.message || t('toast.channelOk'));
+  } catch (error) {
+    note(error.data?.message || error.message);
+    if (error.data?.normalizedChatId && input) input.value = error.data.normalizedChatId;
   }
 }
 

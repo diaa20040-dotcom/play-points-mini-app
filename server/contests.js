@@ -1,5 +1,5 @@
 import { parseContestReferral } from './auth.js';
-import { isChatMember } from './telegram.js';
+import { botCanVerifyChannel, isChatMember, normalizeChatId, normalizeInviteUrl } from './telegram.js';
 
 export function captureContestFromStart(db, inviteeTelegramId, startParam) {
   const ref = parseContestReferral(startParam);
@@ -114,9 +114,37 @@ export async function verifyContestChannel(botToken, contest, telegramId) {
   if (!/^\d+$/.test(String(telegramId))) {
     return { ok: false, error: 'telegram_only' };
   }
-  const joined = await isChatMember(botToken, contest.channel_chat_id, telegramId);
-  if (!joined) return { ok: false, error: 'not_subscribed' };
+  const chatId = normalizeChatId(contest.channel_chat_id);
+  if (!chatId) return { ok: false, error: 'bad_channel_config' };
+  const botCheck = await botCanVerifyChannel(botToken, chatId);
+  if (!botCheck.ok) {
+    const map = {
+      bot_not_admin: 'bot_not_admin',
+      bot_not_in_chat: 'bot_not_admin',
+      chat_not_found: 'chat_not_found',
+    };
+    return { ok: false, error: map[botCheck.reason] || 'bot_cannot_verify', detail: botCheck.detail };
+  }
+  const joined = await isChatMember(botToken, chatId, telegramId);
+  if (!joined.ok) {
+    const map = {
+      not_subscribed: 'not_subscribed',
+      bot_not_admin: 'bot_not_admin',
+      chat_not_found: 'chat_not_found',
+    };
+    return { ok: false, error: map[joined.reason] || 'not_subscribed', detail: joined.detail };
+  }
   return { ok: true };
+}
+
+export function normalizeContestChannelFields(body) {
+  const chatId = normalizeChatId(body.channelChatId || body.channel_chat_id || '');
+  const inviteUrl = normalizeInviteUrl(body.channelInviteUrl || body.channel_invite_url || '', chatId);
+  return { chatId, inviteUrl };
+}
+
+export async function validateContestChannelForAdmin(botToken, channelChatId) {
+  return botCanVerifyChannel(botToken, channelChatId);
 }
 
 export function contestReferralStartParam(contestId, inviterTelegramId) {

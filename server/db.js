@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeChatId, normalizeInviteUrl } from './telegram.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -168,6 +169,19 @@ function migrate(db) {
   if (!taskNames.has('task_target_url')) {
     db.exec("ALTER TABLE tasks ADD COLUMN task_target_url TEXT NOT NULL DEFAULT ''");
   }
+  const contestRows = db.prepare('SELECT id, channel_chat_id, channel_invite_url FROM contests').all();
+  for (const row of contestRows) {
+    const chatId = normalizeChatId(row.channel_chat_id);
+    const invite = normalizeInviteUrl(row.channel_invite_url || '', chatId);
+    if (chatId && (chatId !== row.channel_chat_id || invite !== row.channel_invite_url)) {
+      db.prepare(
+        'UPDATE contests SET channel_chat_id = ?, channel_invite_url = ? WHERE id = ?',
+      ).run(chatId, invite || row.channel_invite_url, row.id);
+    }
+  }
+  db.exec(
+    "UPDATE contests SET active = 0 WHERE lower(channel_chat_id) IN ('@playppaoinbot', '@playppaionbot')",
+  );
 }
 
 const CONTEST_SEED = [

@@ -64,7 +64,8 @@ function escapeHtml(text) {
 }
 
 async function memberOk(token, chatId, userId) {
-  return isChatMember(token, chatId, userId);
+  const result = await isChatMember(token, chatId, userId);
+  return result.ok;
 }
 
 async function missingChannels(token, userId, channels) {
