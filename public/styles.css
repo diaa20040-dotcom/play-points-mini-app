@@ -562,6 +562,8 @@ textarea { min-height: 96px; resize: vertical; }
 }
 
 .contest-card .row-actions { margin-top: 10px; flex-wrap: wrap; }
+.contest-steps { margin: 8px 0 0; padding-inline-start: 1.2rem; font-size: 0.9rem; line-height: 1.45; }
+.contest-steps li { margin: 4px 0; }
 
 @keyframes roulette-idle {
   0%, 100% { transform: rotate(0deg); }
