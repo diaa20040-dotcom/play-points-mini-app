@@ -486,6 +486,88 @@ textarea { min-height: 96px; resize: vertical; }
 
 .empty { color: var(--muted); text-align: center; padding: 18px; }
 
+.roulette-hero {
+  display: grid;
+  place-items: center;
+  margin: 8px 0 18px;
+}
+
+.roulette-wheel {
+  width: 168px;
+  height: 168px;
+  border-radius: 50%;
+  position: relative;
+  background: conic-gradient(
+    #ea4335 0 45deg,
+    #fbbc04 45deg 90deg,
+    #34a853 90deg 135deg,
+    #4285f4 135deg 180deg,
+    #ff5d6c 180deg 225deg,
+    #f6c453 225deg 270deg,
+    #8e44ad 270deg 315deg,
+    #3ddc84 315deg 360deg
+  );
+  box-shadow:
+    0 0 0 6px rgba(255, 255, 255, 0.08),
+    0 0 40px rgba(246, 196, 83, 0.35),
+    inset 0 0 24px rgba(0, 0, 0, 0.35);
+  animation: roulette-idle 9s ease-in-out infinite;
+}
+
+.roulette-wheel::before {
+  content: '';
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #2a2d3a, #0a0b10);
+  border: 2px solid rgba(246, 196, 83, 0.45);
+}
+
+.roulette-wheel::after {
+  content: '🎰';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 42px;
+  filter: drop-shadow(0 4px 8px rgba(0,0,0,0.45));
+}
+
+.roulette-pointer {
+  width: 0;
+  height: 0;
+  border-left: 12px solid transparent;
+  border-right: 12px solid transparent;
+  border-bottom: 22px solid var(--gold);
+  margin-bottom: -6px;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));
+}
+
+.contest-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.contest-card .ticket-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(246, 196, 83, 0.15);
+  border: 1px solid rgba(246, 196, 83, 0.35);
+  color: var(--gold-2);
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.contest-card .row-actions { margin-top: 10px; flex-wrap: wrap; }
+
+@keyframes roulette-idle {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(18deg); }
+}
+
 .credit {
   position: fixed;
   left: 0;

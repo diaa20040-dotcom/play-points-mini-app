@@ -5,10 +5,18 @@ export function normalizeCode(value) {
   return parseReferralParam(value).key;
 }
 
+/** Contest referral: c{contestId}_{inviterTelegramId} */
+export function parseContestReferral(value) {
+  const match = String(value || '').trim().match(/^c(\d+)_(\d{4,20})$/);
+  if (!match) return null;
+  return { contestId: Number(match[1]), inviterTelegramId: match[2] };
+}
+
 /** Referral payload from start_param or ?ref= — prefers numeric Telegram user id. */
 export function parseReferralParam(value) {
   if (!value) return { kind: '', key: '' };
   let text = String(value).trim();
+  if (parseContestReferral(text)) return { kind: '', key: '' };
   if (text.startsWith('ref_')) text = text.slice(4).trim();
   if (/^\d{4,20}$/.test(text)) return { kind: 'telegram', key: text };
   const legacy = text.replace(/[^A-Za-z0-9]/g, '').slice(0, 12).toUpperCase();

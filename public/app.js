@@ -3,6 +3,8 @@ const state = {
   user: null,
   activity: [],
   products: [],
+  contests: [],
+  adminContests: [],
   orders: [],
   leaders: [],
   me: null,
@@ -95,9 +97,9 @@ async function boot() {
 }
 
 async function refresh() {
-  const [me, products, orders, board, referrals, tickets, taskList] = await Promise.all([
+  const [me, contests, orders, board, referrals, tickets, taskList] = await Promise.all([
     call('/api/me'),
-    call('/api/products'),
+    call('/api/contests'),
     call('/api/orders'),
     call('/api/leaderboard'),
     call('/api/referrals'),
@@ -107,20 +109,22 @@ async function refresh() {
   state.tasks = taskList.tasks || [];
   state.user = me.user;
   state.activity = me.activity || [];
-  state.products = products.products;
+  state.contests = contests.contests || [];
   state.orders = orders.orders;
   state.leaders = board.leaders;
   state.me = board.me;
   state.referrals = referrals;
   state.tickets = tickets.tickets;
   if (state.user.isAdmin) {
-    const [adminTickets, adminOrders, adminChannels, adminSettings, adminTasks] = await Promise.all([
+    const [adminTickets, adminOrders, adminChannels, adminSettings, adminTasks, adminContests] = await Promise.all([
       call('/api/admin/tickets'),
       call('/api/admin/orders'),
       call('/api/admin/channels'),
       call('/api/admin/settings'),
       call('/api/admin/tasks'),
+      call('/api/admin/contests'),
     ]);
+    state.adminContests = adminContests.contests || [];
     state.adminTasks = (adminTasks.tasks || []).filter((item) => item.active);
     state.adminTickets = adminTickets.tickets;
     state.adminOrders = adminOrders.orders;
@@ -136,7 +140,7 @@ function render() {
   headerStat.textContent = t('header.invites', { n: state.user.referralCount ?? 0 });
   updateChrome();
   clearMain();
-  const screens = { home, store, tasks, referrals, board, support, admin: adminScreen };
+  const screens = { home, contests, tasks, referrals, board, support, admin: adminScreen };
   const screen = screens[state.tab] || home;
   view.innerHTML = screen();
   view.classList.remove('view');
@@ -151,7 +155,8 @@ function render() {
 
 function home() {
   const user = state.user;
-  const featured = state.products.slice(0, 4).map(productCard).join('') || `<p class="empty">${esc(t('empty.store'))}</p>`;
+  const featured = state.contests.slice(0, 4).map((c) => contestCardMini(c)).join('')
+    || `<p class="empty">${esc(t('empty.contests'))}</p>`;
   const activity = state.activity.map((item) => `
     <div class="person">
       <div class="meta"><strong>${esc(reasonLabel(item.reason))}</strong></div>
@@ -170,7 +175,7 @@ function home() {
     : ''}
     </section>
     <div class="grid">
-      <button class="tile" type="button" data-go="store"><i>🛍️</i><b>${esc(t('home.tile.store'))}</b><span>${esc(t('home.tile.storeHint'))}</span></button>
+      <button class="tile" type="button" data-go="contests"><i>🎰</i><b>${esc(t('home.tile.contests'))}</b><span>${esc(t('home.tile.contestsHint'))}</span></button>
       <button class="tile" type="button" data-go="referrals"><i>🎁</i><b>${esc(t('home.tile.referrals'))}</b><span>${esc(t('home.tile.referralsHint'))}</span></button>
       <button class="tile" type="button" data-checkin ${user.checkinAvailable ? '' : 'disabled'}><i>✨</i><b>${esc(t('home.tile.checkin'))}</b><span>${esc(user.checkinAvailable ? t('home.tile.checkinOn', { n: state.checkinPoints }) : t('home.tile.checkinOff'))}</span></button>
       <button class="tile" type="button" data-go="tasks"><i>📋</i><b>${esc(t('home.tile.tasks'))}</b><span>${esc(t('home.tile.tasksHint'))}</span></button>
@@ -186,23 +191,62 @@ function home() {
   `;
 }
 
-function store() {
-  const cards = state.products.map(productCard).join('') || `<p class="empty">${esc(t('empty.products'))}</p>`;
-  const orders = state.orders.map((order) => `
-    <div class="ticket">
-      <div class="meta">
-        <strong>${esc(order.productName)}</strong>
-        <em>${esc(statusLabel(order.status))} · ${esc(priceText(order))}</em>
-        ${order.buyerMessage ? `<p class="buyer-note muted">${esc(order.buyerMessage)}</p>` : ''}
-      </div>
-    </div>`).join('');
+function contests() {
+  const cards = state.contests.map((contest) => contestCard(contest)).join('')
+    || `<p class="empty">${esc(t('empty.contests'))}</p>`;
   return `
-    <div class="section-title"><h2>${esc(t('store.title'))}</h2><span>${esc(t('store.count', { n: state.products.length }))}</span></div>
+    <div class="roulette-hero" aria-hidden="true">
+      <div class="roulette-pointer"></div>
+      <div class="roulette-wheel"></div>
+    </div>
+    <p class="hint" style="text-align:center;margin-top:0">${esc(t('contests.spinHint'))}</p>
+    <div class="section-title"><h2>${esc(t('contests.title'))}</h2><span>${esc(t('contests.count', { n: state.contests.length }))}</span></div>
+    <p class="hint">${esc(t('contests.sub'))}</p>
     <div class="stack">${cards}</div>
-    <div class="section-title"><h2>${esc(t('store.myOrders'))}</h2></div>
-    <div class="stack">${orders || `<p class="empty">${esc(t('empty.orders'))}</p>`}</div>
-    ${buyModalMarkup()}
   `;
+}
+
+function contestCardMini(contest) {
+  return `
+    <article class="product contest-card" style="min-width:200px">
+      <div class="face">${esc(contest.emoji || '🎰')}</div>
+      <h3>${esc(contest.title)}</h3>
+      <span class="price points">${esc(t('contests.prize', { prize: contest.prizeLabel || '—' }))}</span>
+    </article>`;
+}
+
+function contestCard(contest) {
+  const entered = contest.entryTicket;
+  const refBlock = contest.referralLink ? `
+    <div class="section-title" style="margin-top:14px"><h2 style="font-size:15px">${esc(t('contests.referralTitle'))}</h2></div>
+    <p class="hint">${esc(t('contests.referralHint'))}</p>
+    <div class="row-actions">
+      <button class="ghost" type="button" data-copy-contest="${contest.id}">${esc(t('contests.copyLink'))}</button>
+      <button class="ghost" type="button" data-share-contest="${contest.id}">${esc(t('contests.shareLink'))}</button>
+    </div>
+  ` : `<p class="hint">${esc(t('contests.needTelegram'))}</p>`;
+  const winner = contest.winnerName
+    ? `<p class="hint" style="color:var(--green)">${esc(t('contests.winner', { name: contest.winnerName }))}</p>`
+    : '';
+  return `
+    <article class="product contest-card">
+      <div class="face">${esc(contest.emoji || '🎰')}</div>
+      <h3>${esc(contest.title)}</h3>
+      <p>${esc(contest.description || '')}</p>
+      <span class="price points">${esc(t('contests.prize', { prize: contest.prizeLabel || '—' }))}</span>
+      <p class="hint">${esc(t('contests.players', { n: contest.participants || 0 }))}</p>
+      <div class="ticket-badge">🎟️ ${esc(t('contests.tickets', { n: contest.tickets || 0 }))}
+        <span style="font-weight:600;opacity:.85">· ${esc(t('contests.ticketBreakdown', { entry: entered ? 1 : 0, ref: contest.referralTickets || 0 }))}</span>
+      </div>
+      ${winner}
+      <div class="row-actions">
+        <a class="ghost" href="${esc(contest.channelInviteUrl)}" target="_blank" rel="noopener noreferrer">${esc(t('contests.joinChannel'))} · ${esc(contest.channelTitle || '')}</a>
+        <button class="btn" type="button" data-enter-contest="${contest.id}" ${entered ? 'disabled' : ''}>
+          ${esc(entered ? t('contests.entered') : t('contests.verify'))}
+        </button>
+      </div>
+      ${entered ? refBlock : ''}
+    </article>`;
 }
 
 function buyModalMarkup() {
@@ -340,18 +384,6 @@ function adminScreen() {
         <button class="btn" type="submit">${esc(t('admin.enter'))}</button>
       </form>`;
   }
-  const editing = state.editing;
-  const products = state.products.map((product) => `
-    <div class="ticket">
-      <div class="meta">
-        <strong>${esc(product.emoji)} ${esc(product.name)}</strong>
-        <em>${esc(priceText(product))}</em>
-      </div>
-      <div class="row-actions">
-        <button class="ghost" type="button" data-edit="${product.id}">${esc(t('admin.edit'))}</button>
-        <button class="ghost" type="button" data-hide="${product.id}">${esc(t('admin.hide'))}</button>
-      </div>
-    </div>`).join('');
   const tickets = state.adminTickets.map((ticket) => `
     <form class="panel" data-reply="${ticket.id}">
       <strong>${esc(ticket.userName || '')} · ${esc(ticket.subject)}</strong>
@@ -463,22 +495,31 @@ function adminScreen() {
         </div>
         <button class="ghost" type="button" data-hide-task="${task.id}">${esc(t('admin.hide'))}</button>
       </div>`).join('') || `<p class="empty">${esc(t('empty.adminTasks'))}</p>`}</div>
-    <form class="panel" id="product-form">
-      <h2 style="margin-top:0">${esc(editing ? t('admin.editProduct') : t('admin.newProduct'))}</h2>
-      <label>${esc(t('admin.name'))}<input name="name" required maxlength="80" value="${esc(editing?.name || '')}"></label>
-      <label>${esc(t('admin.desc'))}<input name="description" maxlength="280" value="${esc(editing?.description || '')}"></label>
-      <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="${esc(editing?.emoji || '🎁')}"></label>
-      <label>${esc(t('admin.price'))}<input name="price" type="number" min="0.01" step="0.01" required value="${editing?.price ?? ''}"></label>
-      <label>${esc(t('admin.orderPrompt'))}<textarea name="orderPrompt" maxlength="280" placeholder="${esc(t('admin.orderPromptPh'))}">${esc(editing?.orderPrompt || '')}</textarea></label>
-      <div class="seg">
-        <button class="ghost" type="button" data-currency="points">${esc(t('admin.byPoints'))}</button>
-        <button class="ghost" type="button" data-currency="usd">${esc(t('admin.byUsd'))}</button>
-      </div>
-      <p class="hint" id="currency-label">${esc(currencyKindLabel(state.currency))}</p>
-      <button class="btn" type="submit">${esc(editing ? t('admin.updateProduct') : t('admin.saveProduct'))}</button>
+    <form class="panel" id="contest-form">
+      <h2 style="margin-top:0">${esc(t('admin.newContest'))}</h2>
+      <label>${esc(t('admin.name'))}<input name="title" required maxlength="80"></label>
+      <label>${esc(t('admin.desc'))}<input name="description" maxlength="280"></label>
+      <label>${esc(t('admin.emoji'))}<input name="emoji" maxlength="8" value="🎰"></label>
+      <label>${esc(t('admin.contestPrize'))}<input name="prizeLabel" required maxlength="80" placeholder="50 نجمة"></label>
+      <p class="hint">${esc(t('admin.contestChannel'))}</p>
+      <label>${esc(t('admin.chTitle'))}<input name="channelTitle" required maxlength="80"></label>
+      <label>${esc(t('admin.chChatId'))}<input name="channelChatId" required placeholder="@mychannel"></label>
+      <label>${esc(t('admin.chLink'))}<input name="channelInviteUrl" required placeholder="https://t.me/..."></label>
+      <button class="btn" type="submit">${esc(t('admin.saveContest'))}</button>
     </form>
-    <div class="section-title"><h2>${esc(t('admin.products'))}</h2></div>
-    <div class="stack">${products || `<p class="empty">${esc(t('empty.adminProducts'))}</p>`}</div>
+    <div class="section-title"><h2>${esc(t('admin.contests'))}</h2></div>
+    <div class="stack">${(state.adminContests || []).map((contest) => `
+      <div class="ticket">
+        <div class="meta">
+          <strong>${esc(contest.emoji)} ${esc(contest.title)}</strong>
+          <em>${esc(contest.prizeLabel)} · ${esc(t('admin.contestTickets', { n: contest.totalTickets || 0 }))}</em>
+          ${contest.winnerName ? `<p class="hint">${esc(t('contests.winner', { name: contest.winnerName }))}</p>` : ''}
+        </div>
+        <div class="row-actions">
+          ${contest.active ? `<button class="btn" type="button" data-draw-contest="${contest.id}">${esc(t('admin.drawWinner'))}</button>` : ''}
+          <button class="ghost" type="button" data-hide-contest="${contest.id}">${esc(t('admin.hide'))}</button>
+        </div>
+      </div>`).join('') || `<p class="empty">${esc(t('empty.contests'))}</p>`}</div>
     <form class="panel" id="points-form" style="margin-top:12px">
       <h2 style="margin-top:0">${esc(t('admin.points'))}</h2>
       <label>${esc(t('admin.userId'))}<input name="userId" type="number" required value="${state.me?.id || ''}"></label>
@@ -559,7 +600,22 @@ function bind() {
   });
   view.querySelector('#ticket-form')?.addEventListener('submit', onTicket);
   view.querySelector('#unlock-form')?.addEventListener('submit', onUnlock);
-  view.querySelector('#product-form')?.addEventListener('submit', onProduct);
+  view.querySelector('#contest-form')?.addEventListener('submit', onContestCreate);
+  view.querySelectorAll('[data-enter-contest]').forEach((button) => {
+    button.addEventListener('click', () => enterContest(Number(button.dataset.enterContest)));
+  });
+  view.querySelectorAll('[data-copy-contest]').forEach((button) => {
+    button.addEventListener('click', () => copyContestLink(Number(button.dataset.copyContest)));
+  });
+  view.querySelectorAll('[data-share-contest]').forEach((button) => {
+    button.addEventListener('click', () => shareContestLink(Number(button.dataset.shareContest)));
+  });
+  view.querySelectorAll('[data-draw-contest]').forEach((button) => {
+    button.addEventListener('click', () => drawContest(Number(button.dataset.drawContest)));
+  });
+  view.querySelectorAll('[data-hide-contest]').forEach((button) => {
+    button.addEventListener('click', () => hideContest(Number(button.dataset.hideContest)));
+  });
   view.querySelector('#points-form')?.addEventListener('submit', onPoints);
   view.querySelector('#user-search-form')?.addEventListener('submit', onUserSearch);
   view.querySelector('#points-quick-form')?.addEventListener('submit', onQuickPoints);
@@ -947,6 +1003,102 @@ async function dropChannel(id) {
   try {
     await call(`/api/admin/channels/${id}`, { method: 'DELETE' });
     note(t('toast.channelRemoved'));
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+function contestById(id) {
+  return state.contests.find((item) => item.id === id)
+    || (state.adminContests || []).find((item) => item.id === id);
+}
+
+async function enterContest(id) {
+  try {
+    const result = await call(`/api/contests/${id}/enter`, { method: 'POST', body: {} });
+    note(result.alreadyEntered
+      ? t('toast.contestAlready')
+      : t('toast.contestEntered', { n: result.tickets }));
+    haptic(result.alreadyEntered ? 'warning' : 'success');
+    await refresh();
+  } catch (error) {
+    if (error.data?.inviteUrl) {
+      try { tg?.openLink?.(error.data.inviteUrl); } catch { window.open(error.data.inviteUrl, '_blank', 'noopener'); }
+    }
+    note(error.message);
+    haptic('error');
+  }
+}
+
+async function copyContestLink(id) {
+  const contest = contestById(id);
+  if (!contest?.referralLink) {
+    note(t('contests.needTelegram'));
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(contest.referralLink);
+    note(t('toast.contestCopied'));
+  } catch {
+    note(contest.referralLink);
+  }
+}
+
+async function shareContestLink(id) {
+  const contest = contestById(id);
+  if (!contest?.referralLink) {
+    note(t('contests.needTelegram'));
+    return;
+  }
+  const text = t('contests.referralHint');
+  if (tg?.shareUrl) tg.shareUrl(contest.referralLink, text);
+  else if (tg?.openTelegramLink) tg.openTelegramLink(contest.referralLink);
+  else {
+    const url = `https://t.me/share/url?url=${encodeURIComponent(contest.referralLink)}&text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener');
+  }
+}
+
+async function onContestCreate(event) {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  try {
+    await call('/api/admin/contests', {
+      method: 'POST',
+      body: {
+        title: data.title,
+        description: data.description,
+        emoji: data.emoji,
+        prizeLabel: data.prizeLabel,
+        channelTitle: data.channelTitle,
+        channelChatId: data.channelChatId,
+        channelInviteUrl: data.channelInviteUrl,
+      },
+    });
+    event.currentTarget.reset();
+    note(t('toast.contestSaved'));
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function drawContest(id) {
+  try {
+    const result = await call(`/api/admin/contests/${id}/draw`, { method: 'POST', body: {} });
+    note(t('toast.contestDrawn', { name: result.winner.name }));
+    haptic('success');
+    await refresh();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function hideContest(id) {
+  try {
+    await call(`/api/admin/contests/${id}`, { method: 'DELETE' });
+    note(t('toast.contestSaved'));
     await refresh();
   } catch (error) {
     note(error.message);

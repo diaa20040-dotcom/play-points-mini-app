@@ -94,6 +94,35 @@ CREATE TABLE IF NOT EXISTS referral_pending (
   channels_ok INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS contests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  emoji TEXT NOT NULL DEFAULT '🎰',
+  prize_label TEXT NOT NULL DEFAULT '',
+  channel_chat_id TEXT NOT NULL,
+  channel_title TEXT NOT NULL DEFAULT '',
+  channel_invite_url TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  winner_user_id INTEGER,
+  winner_drawn_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contest_draw_tickets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contest_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('entry', 'referral')),
+  related_user_id INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contest_referral_pending (
+  contest_id INTEGER NOT NULL,
+  invitee_telegram_id TEXT NOT NULL,
+  inviter_telegram_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (contest_id, invitee_telegram_id)
+);
 `;
 
 const DEFAULT_REFERRAL_INVITER = 50;
@@ -140,6 +169,10 @@ function migrate(db) {
     db.exec("ALTER TABLE tasks ADD COLUMN task_target_url TEXT NOT NULL DEFAULT ''");
   }
 }
+
+const CONTEST_SEED = [
+  ['سحب 50 نجمة', 'اشترك في القناة وشارك الرابط لزيادة فرصك', '🎰', '50 نجمة', '@playppaoinbot', 'قناة المسابقة', 'https://t.me/playppaoinbot'],
+];
 
 const SEED = [
   ['بطاقة بلاي 10$', 'رصيد متجر رقمي يوصلك بعد المراجعة', '🎮', 2500, 'points'],
@@ -204,6 +237,15 @@ export function openDatabase(dbPath, { seed = true } = {}) {
       );
       const now = new Date().toISOString();
       for (const row of SEED) insert.run(...row, now);
+    }
+    const contestCount = db.prepare('SELECT COUNT(*) AS n FROM contests').get().n;
+    if (Number(contestCount) === 0) {
+      const insertContest = db.prepare(
+        `INSERT INTO contests (title, description, emoji, prize_label, channel_chat_id, channel_title, channel_invite_url, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      );
+      const now = new Date().toISOString();
+      for (const row of CONTEST_SEED) insertContest.run(...row, now);
     }
   }
   return db;

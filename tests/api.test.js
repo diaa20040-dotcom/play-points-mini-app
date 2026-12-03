@@ -699,6 +699,41 @@ test('admin tasks and check-in points work end to end', async () => {
   }
 });
 
+test('contest referral grants inviter a ticket when invitee enters', async () => {
+  const ctx = await boot({ seed: true });
+  try {
+    const contest = ctx.app.db.prepare('SELECT id FROM contests WHERE active = 1 LIMIT 1').get();
+    assert.ok(contest);
+    const contestId = Number(contest.id);
+    await api(ctx.port, 'POST', '/api/session', {
+      body: { initData: makeInitData({ id: 8801, first_name: 'Inviter', username: 'inviterc' }) },
+    });
+    const invitee = await api(ctx.port, 'POST', '/api/session', {
+      body: {
+        initData: makeInitData({ id: 8802, first_name: 'Guest', username: 'guestc' }),
+        startParam: `c${contestId}_8801`,
+      },
+    });
+    assert.equal(invitee.status, 200);
+    const inviterRow = ctx.app.db.prepare('SELECT id FROM users WHERE telegram_id = ?').get('8801');
+    const inviteeRow = ctx.app.db.prepare('SELECT id FROM users WHERE telegram_id = ?').get('8802');
+    const { grantEntryTicket } = await import('../server/contests.js');
+    grantEntryTicket(ctx.app.db, contestId, inviteeRow.id);
+    const refTickets = ctx.app.db.prepare(
+      `SELECT COUNT(*) AS n FROM contest_draw_tickets
+       WHERE contest_id = ? AND user_id = ? AND source = 'referral'`,
+    ).get(contestId, inviterRow.id);
+    assert.equal(Number(refTickets.n), 1);
+    const list = await api(ctx.port, 'GET', '/api/contests', { cookie: invitee.cookie });
+    assert.ok(list.json.contests.length >= 1);
+    const item = list.json.contests.find((row) => row.id === contestId);
+    assert.equal(item.entryTicket, true);
+    assert.equal(item.tickets, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('home page is the mini app shell', async () => {
   const ctx = await boot();
   try {
@@ -708,6 +743,7 @@ test('home page is the mini app shell', async () => {
     assert.match(html, /بلاي بوينتس/);
     assert.match(html, /telegram-web-app\.js/);
     assert.match(html, /Daemon Omega/);
+    assert.match(html, /data-tab="contests"/);
     assert.match(html, /dir="rtl"/);
   } finally {
     ctx.close();

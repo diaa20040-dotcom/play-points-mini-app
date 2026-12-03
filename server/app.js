@@ -3,6 +3,17 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { getCheckinPoints, getReferralRewards, openDatabase, setSetting, todayStamp } from './db.js';
 import { applyReferralOnSignup } from './referrals.js';
+import {
+  captureContestFromStart,
+  contestReferralStartParam,
+  enrichContestCounts,
+  grantEntryTicket,
+  listActiveContests,
+  pickRandomWinner,
+  presentContest,
+  ticketStats,
+  verifyContestChannel,
+} from './contests.js';
 import { handleTelegramUpdate } from './bot.js';
 import { isChatMember } from './telegram.js';
 import {
@@ -426,6 +437,173 @@ export function createApp(options) {
     res.json({ ok: true });
   });
 
+  app.get('/api/contests', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const botUsername = app.locals.botUsername || '';
+    const contests = listActiveContests(db).map((row) => {
+      const stats = ticketStats(db, row.id, user.id);
+      const item = presentContest(row, stats);
+      item.participants = enrichContestCounts(db, row.id);
+      if (botUsername && /^\d+$/.test(String(user.telegram_id))) {
+        const param = contestReferralStartParam(row.id, user.telegram_id);
+        item.referralLink = `https://t.me/${botUsername}?start=${param}`;
+      } else {
+        item.referralLink = '';
+      }
+      if (row.winner_user_id) {
+        const winner = db.prepare('SELECT name, username FROM users WHERE id = ?').get(row.winner_user_id);
+        item.winnerName = winner?.name || '';
+      }
+      return item;
+    });
+    res.json({ contests, botUsername });
+  });
+
+  app.post('/api/contests/:id/enter', async (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    const contest = db.prepare('SELECT * FROM contests WHERE id = ? AND active = 1').get(Number(req.params.id));
+    if (!contest) {
+      res.status(404).json({ error: 'not_found', message: 'المسابقة مش موجودة' });
+      return;
+    }
+    const verify = await verifyContestChannel(options.botToken, contest, user.telegram_id);
+    if (!verify.ok) {
+      const messages = {
+        bot_offline: 'البوت مش متصل للتحقق',
+        telegram_only: 'افتح المسابقة من تيليجرام',
+        not_subscribed: 'اشترك في قناة المسابقة وبعدين اضغط تحقق',
+      };
+      res.status(400).json({
+        error: verify.error,
+        message: messages[verify.error] || 'مش قادرين نتحقق',
+        inviteUrl: contest.channel_invite_url,
+      });
+      return;
+    }
+    const created = grantEntryTicket(db, Number(contest.id), user.id);
+    const stats = ticketStats(db, contest.id, user.id);
+    res.json({
+      entered: created,
+      alreadyEntered: !created,
+      tickets: stats.total,
+      contest: presentContest(contest, stats),
+    });
+  });
+
+  app.get('/api/admin/contests', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rows = db.prepare('SELECT * FROM contests ORDER BY id DESC').all();
+    const contests = rows.map((row) => {
+      const stats = { total: 0, entry: 0, referral: 0 };
+      const item = presentContest(row, stats);
+      item.participants = enrichContestCounts(db, row.id);
+      const tickets = db.prepare(
+        'SELECT COUNT(*) AS n FROM contest_draw_tickets WHERE contest_id = ?',
+      ).get(row.id);
+      item.totalTickets = Number(tickets?.n || 0);
+      if (row.winner_user_id) {
+        const winner = db.prepare('SELECT name, username FROM users WHERE id = ?').get(row.winner_user_id);
+        item.winnerName = winner?.name || '';
+      }
+      return item;
+    });
+    res.json({ contests });
+  });
+
+  app.post('/api/admin/contests', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const channelChatId = String(body.channelChatId || '').trim();
+    const channelInviteUrl = String(body.channelInviteUrl || '').trim();
+    if (!title || !channelChatId || !channelInviteUrl) {
+      res.status(400).json({ error: 'invalid', message: 'العنوان والقناة مطلوبين' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      `INSERT INTO contests (title, description, emoji, prize_label, channel_chat_id, channel_title, channel_invite_url, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    ).run(
+      title,
+      String(body.description || '').trim(),
+      String(body.emoji || '🎰').trim() || '🎰',
+      String(body.prizeLabel || '').trim(),
+      channelChatId,
+      String(body.channelTitle || '').trim(),
+      channelInviteUrl,
+      now,
+    );
+    const row = db.prepare('SELECT * FROM contests WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ contest: presentContest(row, { total: 0, entry: 0, referral: 0 }) });
+  });
+
+  app.patch('/api/admin/contests/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const existing = db.prepare('SELECT * FROM contests WHERE id = ?').get(Number(req.params.id));
+    if (!existing) {
+      res.status(404).json({ error: 'not_found', message: 'المسابقة مش موجودة' });
+      return;
+    }
+    const body = req.body || {};
+    const title = body.title !== undefined ? String(body.title).trim() : existing.title;
+    db.prepare(
+      `UPDATE contests SET title = ?, description = ?, emoji = ?, prize_label = ?,
+       channel_chat_id = ?, channel_title = ?, channel_invite_url = ?, active = ? WHERE id = ?`,
+    ).run(
+      title,
+      body.description !== undefined ? String(body.description).trim() : existing.description,
+      body.emoji !== undefined ? String(body.emoji).trim() || '🎰' : existing.emoji,
+      body.prizeLabel !== undefined ? String(body.prizeLabel).trim() : existing.prize_label,
+      body.channelChatId !== undefined ? String(body.channelChatId).trim() : existing.channel_chat_id,
+      body.channelTitle !== undefined ? String(body.channelTitle).trim() : existing.channel_title,
+      body.channelInviteUrl !== undefined ? String(body.channelInviteUrl).trim() : existing.channel_invite_url,
+      body.active !== undefined ? (body.active ? 1 : 0) : existing.active,
+      existing.id,
+    );
+    const row = db.prepare('SELECT * FROM contests WHERE id = ?').get(existing.id);
+    res.json({ contest: presentContest(row, { total: 0, entry: 0, referral: 0 }) });
+  });
+
+  app.delete('/api/admin/contests/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const id = Number(req.params.id);
+    const row = db.prepare('SELECT * FROM contests WHERE id = ?').get(id);
+    if (!row) {
+      res.status(404).json({ error: 'not_found', message: 'المسابقة مش موجودة' });
+      return;
+    }
+    db.prepare('UPDATE contests SET active = 0 WHERE id = ?').run(id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/contests/:id/draw', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const id = Number(req.params.id);
+    const contest = db.prepare('SELECT * FROM contests WHERE id = ?').get(id);
+    if (!contest) {
+      res.status(404).json({ error: 'not_found', message: 'المسابقة مش موجودة' });
+      return;
+    }
+    const winner = pickRandomWinner(db, id);
+    if (!winner) {
+      res.status(400).json({ error: 'no_tickets', message: 'مفيش تذاكر في السحب' });
+      return;
+    }
+    const row = db.prepare('SELECT * FROM contests WHERE id = ?').get(id);
+    res.json({
+      winner: {
+        id: winner.id,
+        name: winner.name,
+        username: winner.username || '',
+        telegramId: winner.telegram_id,
+      },
+      contest: presentContest(row, { total: 0, entry: 0, referral: 0 }),
+    });
+  });
+
   app.post('/api/orders', (req, res) => {
     const user = requireUser(req, res);
     if (!user) return;
@@ -800,6 +978,9 @@ export function createApp(options) {
 }
 
 function upsertUser(db, profile, startParam, adminIds, adminUsernames, viaTelegram) {
+  if (viaTelegram && startParam) {
+    captureContestFromStart(db, profile.telegramId, startParam);
+  }
   const admin = isAdminUser(profile, adminIds, adminUsernames);
   const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(profile.telegramId);
   if (existing) {
